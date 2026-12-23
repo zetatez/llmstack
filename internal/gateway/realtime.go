@@ -1,0 +1,163 @@
+package gateway
+
+import (
+	"encoding/json"
+	"math"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/gin-gonic/gin"
+	"github.com/gorilla/websocket"
+
+	"llmgate/internal/app"
+	"llmgate/internal/logbus"
+	"llmgate/internal/models"
+	"llmgate/internal/router"
+)
+
+// realtimeURL 把渠道 BaseURL 转成 WebSocket 地址，并把 model 换成上游模型名。
+func realtimeURL(baseURL, upstreamModel string, q url.Values) (string, error) {
+	return wsEndpointURL(baseURL, "/v1/realtime", upstreamModel, q)
+}
+
+func wsEndpointURL(baseURL, endpoint, upstreamModel string, q url.Values) (string, error) {
+	u, err := url.Parse(baseURL)
+	if err != nil {
+		return "", err
+	}
+	switch u.Scheme {
+	case "https":
+		u.Scheme = "wss"
+	case "http", "":
+		u.Scheme = "ws"
+	}
+	basePath := strings.TrimSuffix(u.Path, "/")
+	basePath = strings.TrimSuffix(basePath, "/v1")
+	u.Path = basePath + endpoint
+
+	out := url.Values{}
+	for k, vs := range q {
+		out[k] = append([]string(nil), vs...)
+	}
+	if upstreamModel != "" {
+		out.Set("model", upstreamModel)
+	}
+	u.RawQuery = out.Encode()
+	return u.String(), nil
+}
+
+// handleRealtime 处理 GET /v1/realtime（OpenAI Realtime WebSocket 代理）。
+func handleRealtime(a *app.App, bus *logbus.Bus, pen *router.Penalizer) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if !websocket.IsWebSocketUpgrade(c.Request) {
+			c.JSON(http.StatusBadRequest, gin.H{"error": gin.H{"message": "websocket upgrade required", "type": "invalid_request_error"}})
+			return
+		}
+		model, ok := resolveRequestModel(c)
+		if !ok {
+			c.JSON(http.StatusForbidden, gin.H{"error": gin.H{"message": "model does not match session", "type": "invalid_request_error"}})
+			return
+		}
+		if model == "" {
+			c.JSON(http.StatusBadRequest, gin.H{"error": gin.H{"message": "missing model query parameter", "type": "invalid_request_error"}})
+			return
+		}
+		rt := router.New(a, pen)
+		cands, err := rt.Candidates(c.Request.Context(), model)
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": gin.H{"message": err.Error(), "type": "internal_error"}})
+			return
+		}
+		if len(cands) == 0 {
+			code, msg := mapRouteError(router.ErrNoCandidate, model)
+			c.JSON(code, gin.H{"error": gin.H{"message": msg, "type": "upstream_error"}})
+			return
+		}
+
+		upstream, cand, key, lastErr := dialModelWS(c, rt, cands, model, "/v1/realtime", "", upstreamQuery(c))
+		if upstream == nil {
+			code, msg := mapRouteError(router.ErrChannelBusy, model)
+			if lastErr != nil {
+				msg = lastErr.Error()
+				code = http.StatusBadGateway
+			}
+			c.JSON(code, gin.H{"error": gin.H{"message": oneLine(msg, 500), "type": "upstream_error"}})
+			return
+		}
+		defer upstream.Close()
+
+		client, err := wsUpgrader.Upgrade(c.Writer, c.Request, nil)
+		if err != nil {
+			return
+		}
+		defer client.Close()
+
+		start := time.Now()
+		proxyWS(client, upstream)
+		dur := time.Since(start)
+		tokens := int64(math.Ceil(dur.Seconds() * audioTokensPerSecond))
+		le := &models.RequestLog{
+			DisplayModel:  model,
+			ChannelID:     cand.Channel.ID,
+			KeyID:         key.ID,
+			UpstreamModel: cand.Route.UpstreamModel,
+			PromptTokens:  tokens,
+			TotalTokens:   tokens,
+			Status:        "success",
+			Stream:        1,
+			LatencyMS:     dur.Milliseconds(),
+			CreatedAt:     models.Now(),
+		}
+		finalizeLog(a, bus, le)
+	}
+}
+
+// dialModelWS 在候选中选路并建立上游 WebSocket；authScheme 为空时用 Bearer，否则用指定方案（如 Token）。
+func dialModelWS(c *gin.Context, rt *router.Router, cands []router.Candidate, model, endpoint, authScheme string, q url.Values) (*websocket.Conn, *router.Candidate, *models.ChannelKey, error) {
+	excluded := map[int64]bool{}
+	failedKeys := map[int64]bool{}
+	var lastErr error
+	for i := 0; i < 5; i++ {
+		cd, k, apiKey, serr := rt.Select(cands, model, excluded, failedKeys)
+		if cd == nil {
+			break
+		}
+		if serr != nil {
+			lastErr = serr
+			excluded[cd.Channel.ID] = true
+			continue
+		}
+		upURL, uerr := wsEndpointURL(cd.Channel.BaseURL, endpoint, cd.Route.UpstreamModel, q)
+		if uerr != nil {
+			lastErr = uerr
+			excluded[cd.Channel.ID] = true
+			continue
+		}
+		header := http.Header{}
+		if authScheme == "" {
+			header.Set("Authorization", "Bearer "+apiKey)
+		} else {
+			header.Set("Authorization", authScheme+" "+apiKey)
+		}
+		var extra map[string]string
+		if cd.Channel.ExtraHeaders != "" {
+			_ = json.Unmarshal([]byte(cd.Channel.ExtraHeaders), &extra)
+		}
+		for hk, hv := range extra {
+			header.Set(hk, hv)
+		}
+		conn, resp, derr := newWSDialer().DialContext(c.Request.Context(), upURL, header)
+		if resp != nil && resp.Body != nil {
+			resp.Body.Close()
+		}
+		if derr != nil {
+			lastErr = derr
+			excluded[cd.Channel.ID] = true
+			continue
+		}
+		return conn, cd, k, nil
+	}
+	return nil, nil, nil, lastErr
+}

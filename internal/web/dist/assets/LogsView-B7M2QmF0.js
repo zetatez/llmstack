@@ -1,0 +1,1 @@
+import{O as e,S as t,U as n}from"./index-CbYRDIic.js";import{t as r}from"./RequestLogsPanel-G5Wx-IlR.js";var i=e({__name:`LogsView`,setup(e){return(e,i)=>(n(),t(r))}});export{i as default};
