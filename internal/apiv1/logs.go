@@ -43,7 +43,7 @@ func usageByModel(a *app.App) gin.HandlerFunc {
 		}
 		from := time.Date(day.Year(), day.Month(), day.Day(), 0, 0, 0, 0, time.Local).Unix()
 		to := time.Date(day.Year(), day.Month(), day.Day()+1, 0, 0, 0, 0, time.Local).Unix()
-		list, err := store.UsageByModel(a.DB, from, to)
+		list, err := store.UsageByModelFor(a.DB, from, to, currentOwnerID(c))
 		if err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
@@ -55,6 +55,8 @@ func usageByModel(a *app.App) gin.HandlerFunc {
 func queryLogs(a *app.App) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		f := parseLogFilter(c)
+		owner := currentOwnerID(c)
+		f.OwnerID = &owner
 		list, err := store.QueryLogs(a.DB, f)
 		if err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
@@ -67,7 +69,10 @@ func queryLogs(a *app.App) gin.HandlerFunc {
 // countLogs 返回满足筛选条件的日志总数（分页用）。
 func countLogs(a *app.App) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		n, err := store.CountLogs(a.DB, parseLogFilter(c))
+		f := parseLogFilter(c)
+		owner := currentOwnerID(c)
+		f.OwnerID = &owner
+		n, err := store.CountLogs(a.DB, f)
 		if err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
@@ -138,27 +143,28 @@ func usageDashboard(a *app.App) gin.HandlerFunc {
 		dayStartT := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
 		curFrom := dayStartT.AddDate(0, 0, -(days - 1)).Unix()
 		prevFrom := dayStartT.AddDate(0, 0, -(2*days - 1)).Unix()
-		week, err = store.UsageByDay(a.DB, days)
+		owner := currentOwnerID(c)
+		week, err = store.UsageByDayFor(a.DB, days, owner)
 		if err == nil {
-			weekModels, err = store.UsageModelByDay(a.DB, days)
+			weekModels, err = store.UsageModelByDayFor(a.DB, days, owner)
 		}
 		if err == nil {
-			modelStats, err = store.UsageByModel(a.DB, curFrom, 0)
+			modelStats, err = store.UsageByModelFor(a.DB, curFrom, 0, owner)
 		}
 		if err == nil {
-			modelPrev, err = store.UsageByModel(a.DB, prevFrom, curFrom)
+			modelPrev, err = store.UsageByModelFor(a.DB, prevFrom, curFrom, owner)
 		}
 		if err == nil {
-			hours, err = store.UsageByHour(a.DB, 24)
+			hours, err = store.UsageByHourFor(a.DB, 24, owner)
 		}
 		if err == nil {
-			today, err = store.UsageSummaryRange(a.DB, dayStartT.Unix())
+			today, err = store.UsageSummaryRangeFor(a.DB, dayStartT.Unix(), owner)
 		}
 		if err == nil {
-			channelStats, err = store.ChannelStatsToday(a.DB)
+			channelStats, err = store.ChannelStatsTodayFor(a.DB, owner)
 		}
 		if err == nil {
-			fails, err = store.RecentFailures(a.DB, 10)
+			fails, err = store.RecentFailuresFor(a.DB, 10, owner)
 		}
 		if err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
@@ -215,6 +221,10 @@ var settingsCatalog = []settingDef{
 
 func getSettings(a *app.App) gin.HandlerFunc {
 	return func(c *gin.Context) {
+		if !isAdmin(c, a) {
+			c.JSON(http.StatusForbidden, gin.H{"error": "admin only"})
+			return
+		}
 		out := make([]SettingItem, 0, len(settingsCatalog))
 		for _, d := range settingsCatalog {
 			item := SettingItem{Classification: d.classification, Key: d.key, Description: d.description}
@@ -240,6 +250,10 @@ func getSettings(a *app.App) gin.HandlerFunc {
 
 func updateSettings(a *app.App) gin.HandlerFunc {
 	return func(c *gin.Context) {
+		if !isAdmin(c, a) {
+			c.JSON(http.StatusForbidden, gin.H{"error": "admin only"})
+			return
+		}
 		var b struct {
 			Data []SettingItem `json:"data"`
 		}

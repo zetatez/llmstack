@@ -9,9 +9,12 @@ import 'element-plus/es/components/message-box/style/css'
 // 纯白色主题：不再引入 Element Plus 深色变量，也不存在 html.dark 切换。
 import App from './App.vue'
 import router from './router'
+import { installUnauthorizedHandler } from './utils/auth-session'
 import './style.css'
 
 const app = createApp(App)
-app.use(createPinia())
+const pinia = createPinia()
+installUnauthorizedHandler(router, pinia)
+app.use(pinia)
 app.use(router)
 app.mount('#app')

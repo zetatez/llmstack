@@ -120,6 +120,7 @@ func handleRealtimeSession(a *app.App, bus *logbus.Bus) gin.HandlerFunc {
 			data["input_audio_format"] = body.InputAudioFormat
 		}
 		bus.Write(&models.RequestLog{
+			UserID:       gwToken.UserID,
 			DisplayModel: body.Model,
 			Status:       "success",
 			CreatedAt:    models.Now(),

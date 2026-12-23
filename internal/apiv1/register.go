@@ -46,13 +46,13 @@ func Register(admin *gin.RouterGroup, a *app.App, syncNow func() map[string]any,
 		c.JSON(http.StatusOK, gin.H{"message": "pong"})
 	})
 	if syncNow != nil {
-		admin.POST("/model-sync", func(c *gin.Context) {
+		admin.POST("/model-sync", adminOnly(a), func(c *gin.Context) {
 			data := syncNow()
 			a.InvalidateRouteCache()
 			c.JSON(http.StatusOK, gin.H{"data": data})
 		})
 	}
-	admin.POST("/penalties/reset", resetPenalties(a, pen))
+	admin.POST("/penalties/reset", adminOnly(a), resetPenalties(a, pen))
 
 	RegisterChannelRoutes(admin.Group("/channels"), a, pen)
 	RegisterModelRouteRoutes(admin.Group("/model-routes"), a)
@@ -60,6 +60,17 @@ func Register(admin *gin.RouterGroup, a *app.App, syncNow func() map[string]any,
 	RegisterLogRoutes(admin.Group("/logs"), a)
 	RegisterSettingRoutes(admin.Group("/settings"), a)
 	admin.GET("/gateway-endpoints", gatewayEndpoints(a))
+}
+
+// adminOnly 限制端点仅管理员可用（管理员令牌/会话，或配置的管理员邮箱账号）。
+func adminOnly(a *app.App) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if !isAdmin(c, a) {
+			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "admin only"})
+			return
+		}
+		c.Next()
+	}
 }
 
 // resetPenalties 清空内存熔断 + 渠道冷却，便于管理员手工恢复（不删除任何数据）。
@@ -152,6 +163,12 @@ func csrfOriginCheck() gin.HandlerFunc {
 // authMiddleware 校验 Authorization: Bearer <admin_token> 或服务端会话 Cookie。
 func authMiddleware(a *app.App) gin.HandlerFunc {
 	return func(c *gin.Context) {
+		// 已登录用户会话（邮箱登录）也允许访问业务 API，按用户归属隔离。
+		if u := tryUserSession(a, c); u != nil {
+			c.Set(ctxUserKey, u)
+			c.Next()
+			return
+		}
 		// Bearer 管理令牌（脚本/CLI）优先
 		if token := bearerToken(c.GetHeader("Authorization")); token != "" {
 			hash, err := a.GetSetting("admin_token_hash")
@@ -159,6 +176,7 @@ func authMiddleware(a *app.App) gin.HandlerFunc {
 				c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "unauthorized"})
 				return
 			}
+			c.Set(ctxOwnerID, a.AdminUserID)
 			c.Next()
 			return
 		}
@@ -177,16 +195,27 @@ func authMiddleware(a *app.App) gin.HandlerFunc {
 			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "unauthorized"})
 			return
 		}
+		c.Set(ctxOwnerID, a.AdminUserID)
 		c.Next()
 	}
 }
 
-// SessionProbe 汇总当前会话身份（供前端路由守卫一次请求判定），始终返回 200。
-// role: admin / anonymous。
+// SessionProbe 汇总当前会话身份（供前端路由守卫判定），始终返回 200。
+// role: admin / user / anonymous。
 func SessionProbe(a *app.App) gin.HandlerFunc {
 	return func(c *gin.Context) {
+		if u := tryUserSession(a, c); u != nil {
+			c.JSON(http.StatusOK, gin.H{"role": "user", "user": userView{ID: u.ID, Email: u.Email}})
+			return
+		}
 		if sess, err := c.Cookie(adminSessionCookie); err == nil && sess != "" {
 			if ok, _ := store.AdminSessionValid(a.DB, app.HashToken(sess)); ok {
+				c.JSON(http.StatusOK, gin.H{"role": "admin"})
+				return
+			}
+		}
+		if tok := bearerToken(c.GetHeader("Authorization")); tok != "" {
+			if hash, err := a.GetSetting("admin_token_hash"); err == nil && a.VerifyToken(tok, hash) {
 				c.JSON(http.StatusOK, gin.H{"role": "admin"})
 				return
 			}

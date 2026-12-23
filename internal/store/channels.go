@@ -10,11 +10,11 @@ import (
 
 // ---------------- 渠道（Channel） ----------------
 
-const channelCols = `id, name, base_url, adapter, priority, weight, timeout_ms, enabled, health_state, cooldown_until, extra_headers, note, created_at, updated_at`
+const channelCols = `id, user_id, name, base_url, adapter, priority, weight, timeout_ms, enabled, health_state, cooldown_until, extra_headers, note, created_at, updated_at`
 
 func scanChannel(row interface{ Scan(...any) error }) (*models.Channel, error) {
 	c := &models.Channel{}
-	err := row.Scan(&c.ID, &c.Name, &c.BaseURL, &c.Adapter, &c.Priority, &c.Weight,
+	err := row.Scan(&c.ID, &c.UserID, &c.Name, &c.BaseURL, &c.Adapter, &c.Priority, &c.Weight,
 		&c.TimeoutMS, &c.Enabled, &c.HealthState, &c.CooldownUntil, &c.ExtraHeaders, &c.Note, &c.CreatedAt, &c.UpdatedAt)
 	if err != nil {
 		return nil, err
@@ -25,6 +25,11 @@ func scanChannel(row interface{ Scan(...any) error }) (*models.Channel, error) {
 // ListChannels 返回全部渠道（优先级升序，同优先级按权重降序——权重大的排前面）。
 func ListChannels(db *sql.DB) ([]*models.Channel, error) {
 	return queryChannels(db, `SELECT `+channelCols+` FROM channels ORDER BY priority ASC, weight DESC, id ASC`)
+}
+
+// ListChannelsByUser 只返回归属指定用户的渠道。
+func ListChannelsByUser(db *sql.DB, userID int64) ([]*models.Channel, error) {
+	return queryChannels(db, `SELECT `+channelCols+` FROM channels WHERE user_id=? ORDER BY priority ASC, weight DESC, id ASC`, userID)
 }
 
 func queryChannels(db *sql.DB, q string, args ...any) ([]*models.Channel, error) {
@@ -44,6 +49,16 @@ func queryChannels(db *sql.DB, q string, args ...any) ([]*models.Channel, error)
 	return out, rows.Err()
 }
 
+// GetChannelForUser 按 id 获取渠道并校验归属（不存在或跨用户均返回 nil）。
+func GetChannelForUser(db *sql.DB, id, userID int64) (*models.Channel, error) {
+	row := db.QueryRow(`SELECT `+channelCols+` FROM channels WHERE id = ? AND user_id = ?`, id, userID)
+	c, err := scanChannel(row)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	return c, err
+}
+
 // GetChannel 按 id 获取渠道。
 func GetChannel(db *sql.DB, id int64) (*models.Channel, error) {
 	row := db.QueryRow(`SELECT `+channelCols+` FROM channels WHERE id = ?`, id)
@@ -57,10 +72,10 @@ func GetChannel(db *sql.DB, id int64) (*models.Channel, error) {
 // CreateChannel 插入渠道并返回新 id。
 func CreateChannel(db *sql.DB, c *models.Channel) (int64, error) {
 	res, err := db.Exec(`
-		INSERT INTO channels (name, base_url, adapter, priority, weight, timeout_ms,
+		INSERT INTO channels (user_id, name, base_url, adapter, priority, weight, timeout_ms,
 			enabled, health_state, extra_headers, note, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		c.Name, c.BaseURL, c.Adapter, c.Priority, c.Weight, c.TimeoutMS,
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		c.UserID, c.Name, c.BaseURL, c.Adapter, c.Priority, c.Weight, c.TimeoutMS,
 		c.Enabled, c.HealthState, c.ExtraHeaders, c.Note, models.Now(), models.Now())
 	if err != nil {
 		return 0, err
@@ -87,6 +102,34 @@ func UpdateChannel(db *sql.DB, c *models.Channel) error {
 // DeleteChannel 删除渠道（channel_keys/model_routes 级联删除）。
 func DeleteChannel(db *sql.DB, id int64) error {
 	res, err := db.Exec(`DELETE FROM channels WHERE id = ?`, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return fmt.Errorf("%w: DeleteChannel(id=%d)", ErrNotFound, id)
+	}
+	return nil
+}
+
+// UpdateChannelForUser 带归属校验更新渠道。
+func UpdateChannelForUser(db *sql.DB, c *models.Channel) error {
+	res, err := db.Exec(`
+		UPDATE channels SET name=?, base_url=?, adapter=?, priority=?, weight=?,
+			timeout_ms=?, enabled=?, note=?, extra_headers=?, updated_at=? WHERE id=? AND user_id=?`,
+		c.Name, c.BaseURL, c.Adapter, c.Priority, c.Weight, c.TimeoutMS,
+		c.Enabled, c.Note, c.ExtraHeaders, models.Now(), c.ID, c.UserID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return fmt.Errorf("%w: UpdateChannel(id=%d)", ErrNotFound, c.ID)
+	}
+	return nil
+}
+
+// DeleteChannelForUser 带归属校验删除渠道。
+func DeleteChannelForUser(db *sql.DB, id, userID int64) error {
+	res, err := db.Exec(`DELETE FROM channels WHERE id = ? AND user_id = ?`, id, userID)
 	if err != nil {
 		return err
 	}
@@ -128,7 +171,7 @@ func ListCooldownChannels(db *sql.DB, dueAt int64) ([]*models.Channel, error) {
 
 // ---------------- 渠道 Key 池 ----------------
 
-const keyCols = `id, channel_id, name, source, remark, api_key_enc, ak_enc, secret_split, enabled, weight, last_used_at, created_at`
+const keyCols = `id, channel_id, user_id, name, source, remark, api_key_enc, ak_enc, secret_split, enabled, weight, last_used_at, created_at`
 
 // KeyInput 新增 Key 时的输入（调用方已加密）。
 // Encrypted 是 SK 密文；AKEncrypted 是可选的 AK 密文（空串 = 无 AK）。
@@ -138,11 +181,12 @@ type KeyInput struct {
 	Remark      string
 	Encrypted   string
 	AKEncrypted string
+	UserID      int64
 }
 
 func scanKey(row interface{ Scan(...any) error }) (*models.ChannelKey, error) {
 	k := &models.ChannelKey{}
-	err := row.Scan(&k.ID, &k.ChannelID, &k.Name, &k.Source, &k.Remark, &k.APIKeyEnc, &k.AKEnc, &k.SecretSplit, &k.Enabled, &k.Weight, &k.LastUsedAt, &k.CreatedAt)
+	err := row.Scan(&k.ID, &k.ChannelID, &k.UserID, &k.Name, &k.Source, &k.Remark, &k.APIKeyEnc, &k.AKEnc, &k.SecretSplit, &k.Enabled, &k.Weight, &k.LastUsedAt, &k.CreatedAt)
 	if err != nil {
 		return nil, err
 	}
@@ -152,6 +196,11 @@ func scanKey(row interface{ Scan(...any) error }) (*models.ChannelKey, error) {
 // ListChannelKeys 返回渠道下全部 Key（含名称，不含明文）。
 func ListChannelKeys(db *sql.DB, channelID int64) ([]*models.ChannelKey, error) {
 	return queryKeys(db, `SELECT `+keyCols+` FROM channel_keys WHERE channel_id=? ORDER BY id ASC`, channelID)
+}
+
+// ListChannelKeysByUser 只返回归属指定用户的渠道 Key。
+func ListChannelKeysByUser(db *sql.DB, channelID, userID int64) ([]*models.ChannelKey, error) {
+	return queryKeys(db, `SELECT `+keyCols+` FROM channel_keys WHERE channel_id=? AND user_id=? ORDER BY id ASC`, channelID, userID)
 }
 
 // ListChannelKeysLegacySecret 返回仍是旧版合并密文的 Key（secret_split=0）。
@@ -187,8 +236,8 @@ func AddChannelKeys(db *sql.DB, channelID int64, items []KeyInput) error {
 		return err
 	}
 	for _, it := range items {
-		if _, err := tx.Exec(`INSERT INTO channel_keys (channel_id, name, source, remark, api_key_enc, ak_enc, secret_split, enabled, weight, created_at) VALUES (?, ?, ?, ?, ?, ?, 1, 1, 1, ?)`,
-			channelID, it.Name, it.Source, it.Remark, it.Encrypted, it.AKEncrypted, models.Now()); err != nil {
+		if _, err := tx.Exec(`INSERT INTO channel_keys (channel_id, user_id, name, source, remark, api_key_enc, ak_enc, secret_split, enabled, weight, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, 1, 1, 1, ?)`,
+			channelID, it.UserID, it.Name, it.Source, it.Remark, it.Encrypted, it.AKEncrypted, models.Now()); err != nil {
 			tx.Rollback()
 			return err
 		}
@@ -197,6 +246,15 @@ func AddChannelKeys(db *sql.DB, channelID int64, items []KeyInput) error {
 }
 
 // GetChannelKey 获取单个 Key。
+func GetChannelKeyForUser(db *sql.DB, id, userID int64) (*models.ChannelKey, error) {
+	row := db.QueryRow(`SELECT `+keyCols+` FROM channel_keys WHERE id=? AND user_id=?`, id, userID)
+	k, err := scanKey(row)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	return k, err
+}
+
 func GetChannelKey(db *sql.DB, id int64) (*models.ChannelKey, error) {
 	row := db.QueryRow(`SELECT `+keyCols+` FROM channel_keys WHERE id=?`, id)
 	k, err := scanKey(row)
@@ -253,6 +311,17 @@ func JoinSecret(ak, sk string) string {
 }
 
 // DeleteChannelKey 删除某个 Key。
+func DeleteChannelKeyForUser(db *sql.DB, id, userID int64) error {
+	res, err := db.Exec(`DELETE FROM channel_keys WHERE id=? AND user_id=?`, id, userID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return fmt.Errorf("%w: DeleteChannelKey(id=%d)", ErrNotFound, id)
+	}
+	return nil
+}
+
 func DeleteChannelKey(db *sql.DB, id int64) error {
 	res, err := db.Exec(`DELETE FROM channel_keys WHERE id=?`, id)
 	if err != nil {

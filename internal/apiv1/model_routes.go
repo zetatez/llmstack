@@ -49,12 +49,12 @@ func toRouteJSON(r *models.ModelRoute, chName string, chEnabled int) routeJSON {
 
 func listModelRoutes(a *app.App) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		routes, err := store.ListModelRoutes(a.DB)
+		routes, err := store.ListModelRoutesByUser(a.DB, currentOwnerID(c))
 		if err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
-		channels, err := store.ListChannels(a.DB)
+		channels, err := store.ListChannelsByUser(a.DB, currentOwnerID(c))
 		if err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
@@ -90,6 +90,15 @@ func createModelRoute(a *app.App) gin.HandlerFunc {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "display_name / channel_id / upstream_model are required"})
 			return
 		}
+		ch, err := store.GetChannelForUser(a.DB, b.ChannelID, currentOwnerID(c))
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			return
+		}
+		if ch == nil {
+			c.JSON(http.StatusNotFound, gin.H{"error": "channel not found"})
+			return
+		}
 		enabled := 1
 		if b.Enabled != nil {
 			enabled = *b.Enabled
@@ -99,7 +108,7 @@ func createModelRoute(a *app.App) gin.HandlerFunc {
 			weight = 1
 		}
 		r := &models.ModelRoute{
-			DisplayName: b.DisplayName, ChannelID: b.ChannelID, UpstreamModel: b.UpstreamModel,
+			UserID: currentOwnerID(c), DisplayName: b.DisplayName, ChannelID: b.ChannelID, UpstreamModel: b.UpstreamModel,
 			Priority: b.Priority, Weight: weight, Enabled: enabled, Custom: 1,
 		}
 		id, err := store.CreateModelRoute(a.DB, r)
@@ -129,7 +138,7 @@ func updateModelRoute(a *app.App) gin.HandlerFunc {
 		if !decode(c, &b) {
 			return
 		}
-		cur, err := store.GetModelRoute(a.DB, id)
+		cur, err := store.GetModelRouteForUser(a.DB, id, currentOwnerID(c))
 		if err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
@@ -142,6 +151,15 @@ func updateModelRoute(a *app.App) gin.HandlerFunc {
 			cur.DisplayName = b.DisplayName
 		}
 		if b.ChannelID > 0 {
+			ch, err := store.GetChannelForUser(a.DB, b.ChannelID, currentOwnerID(c))
+			if err != nil {
+				c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+				return
+			}
+			if ch == nil {
+				c.JSON(http.StatusNotFound, gin.H{"error": "channel not found"})
+				return
+			}
 			cur.ChannelID = b.ChannelID
 		}
 		if b.UpstreamModel != "" {
@@ -157,14 +175,14 @@ func updateModelRoute(a *app.App) gin.HandlerFunc {
 		if b.Enabled != nil {
 			cur.Enabled = *b.Enabled
 		}
-		if err := store.UpdateModelRoute(a.DB, cur); err != nil {
+		if err := store.UpdateModelRouteForUser(a.DB, cur); err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
 		a.InvalidateRouteCache()
 		// 回显时补渠道启用状态（用于计算 effective_enabled）
 		chEnabled := 0
-		if ch, err := store.GetChannel(a.DB, cur.ChannelID); err == nil && ch != nil {
+		if ch, err := store.GetChannelForUser(a.DB, cur.ChannelID, currentOwnerID(c)); err == nil && ch != nil {
 			chEnabled = ch.Enabled
 		}
 		c.JSON(http.StatusOK, gin.H{"data": toRouteJSON(cur, "", chEnabled)})
@@ -177,7 +195,7 @@ func deleteModelRoute(a *app.App) gin.HandlerFunc {
 		if !ok {
 			return
 		}
-		if err := store.DeleteModelRoute(a.DB, id); err != nil {
+		if err := store.DeleteModelRouteForUser(a.DB, id, currentOwnerID(c)); err != nil {
 			if errors.Is(err, store.ErrNotFound) {
 				c.JSON(http.StatusNotFound, gin.H{"error": "route not found"})
 				return

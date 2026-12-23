@@ -10,10 +10,10 @@ import (
 )
 
 // queryLogSelect 附带渠道名（联表，仅查询用）
-const queryLogSelect = `lg.id, lg.display_model, lg.channel_id, lg.key_id, COALESCE(ch.name,''), lg.upstream_model, lg.prompt_tokens, lg.completion_tokens, lg.total_tokens, lg.latency_ms, lg.status, lg.error_code, lg.stream, lg.created_at`
+const queryLogSelect = `lg.id, lg.user_id, lg.display_model, lg.channel_id, lg.key_id, COALESCE(ch.name,''), lg.upstream_model, lg.prompt_tokens, lg.completion_tokens, lg.total_tokens, lg.latency_ms, lg.status, lg.error_code, lg.stream, lg.created_at`
 
 // insertLogCols 不含 id，交由 AUTOINCREMENT 分配。
-const insertLogCols = `display_model, channel_id, key_id, upstream_model, prompt_tokens, completion_tokens, total_tokens, latency_ms, status, error_code, stream, created_at, day_key, hour_key`
+const insertLogCols = `user_id, display_model, channel_id, key_id, upstream_model, prompt_tokens, completion_tokens, total_tokens, latency_ms, status, error_code, stream, created_at, day_key, hour_key`
 
 // LogFilter 请求日志查询条件。
 type LogFilter struct {
@@ -24,6 +24,7 @@ type LogFilter struct {
 	To           int64
 	Offset       int
 	Limit        int
+	OwnerID      *int64 // 非空时只返回该用户的日志
 }
 
 // InsertLogs 批量写入请求日志（供异步 logbus 调用）。
@@ -32,15 +33,15 @@ func InsertLogs(db *sql.DB, logs []*models.RequestLog) error {
 		return nil
 	}
 	var sb strings.Builder
-	args := make([]any, 0, len(logs)*14)
+	args := make([]any, 0, len(logs)*15)
 	sb.WriteString(`INSERT INTO request_logs (` + insertLogCols + `) VALUES `)
 	for i, l := range logs {
 		if i > 0 {
 			sb.WriteString(",")
 		}
-		sb.WriteString("(?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
+		sb.WriteString("(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
 		day, hour := logBucketKeys(l.CreatedAt)
-		args = append(args, l.DisplayModel, l.ChannelID, l.KeyID, l.UpstreamModel,
+		args = append(args, l.UserID, l.DisplayModel, l.ChannelID, l.KeyID, l.UpstreamModel,
 			l.PromptTokens, l.CompletionTokens, l.TotalTokens, l.LatencyMS,
 			l.Status, l.ErrorCode, l.Stream, l.CreatedAt, day, hour)
 	}
@@ -78,6 +79,10 @@ func QueryLogs(db *sql.DB, f LogFilter) ([]*models.RequestLog, error) {
 		where = append(where, "lg.created_at <= ?")
 		args = append(args, f.To)
 	}
+	if f.OwnerID != nil {
+		where = append(where, "lg.user_id = ?")
+		args = append(args, *f.OwnerID)
+	}
 	limit := f.Limit
 	if limit <= 0 || limit > 500 {
 		limit = 50
@@ -93,7 +98,7 @@ func QueryLogs(db *sql.DB, f LogFilter) ([]*models.RequestLog, error) {
 	var out []*models.RequestLog
 	for rows.Next() {
 		l := &models.RequestLog{}
-		if err := rows.Scan(&l.ID, &l.DisplayModel, &l.ChannelID, &l.KeyID, &l.ChannelName, &l.UpstreamModel,
+		if err := rows.Scan(&l.ID, &l.UserID, &l.DisplayModel, &l.ChannelID, &l.KeyID, &l.ChannelName, &l.UpstreamModel,
 			&l.PromptTokens, &l.CompletionTokens, &l.TotalTokens, &l.LatencyMS,
 			&l.Status, &l.ErrorCode, &l.Stream, &l.CreatedAt); err != nil {
 			return nil, err
@@ -127,6 +132,10 @@ func CountLogs(db *sql.DB, f LogFilter) (int64, error) {
 		where = append(where, "created_at <= ?")
 		args = append(args, f.To)
 	}
+	if f.OwnerID != nil {
+		where = append(where, "user_id = ?")
+		args = append(args, *f.OwnerID)
+	}
 	var n int64
 	err := db.QueryRow(`SELECT COUNT(*) FROM request_logs WHERE `+strings.Join(where, " AND "), args...).Scan(&n)
 	return n, err
@@ -141,15 +150,27 @@ type UsageHourPoint struct {
 
 // UsageByHour 返回最近 hours 小时（含当前小时）按小时聚合，缺失补零。
 func UsageByHour(db *sql.DB, hours int) ([]UsageHourPoint, error) {
+	return UsageByHourFor(db, hours, -1)
+}
+
+// UsageByHourFor 同 UsageByHour；ownerID >= 0 时只统计该用户的日志。
+func UsageByHourFor(db *sql.DB, hours int, ownerID int64) ([]UsageHourPoint, error) {
 	if hours <= 0 {
 		hours = 24
 	}
 	now := time.Now()
 	start := now.Add(time.Duration(-(hours - 1)) * time.Hour)
 	startHour := time.Date(start.Year(), start.Month(), start.Day(), start.Hour(), 0, 0, 0, start.Location())
-	rows, err := db.Query(`
+	q := `
 		SELECT hour_key AS hr, COUNT(*), SUM(total_tokens)
-		FROM request_logs WHERE created_at >= ? GROUP BY hour_key`, startHour.Unix())
+		FROM request_logs WHERE created_at >= ?`
+	args := []any{startHour.Unix()}
+	if ownerID >= 0 {
+		q += ` AND user_id = ?`
+		args = append(args, ownerID)
+	}
+	q += ` GROUP BY hour_key`
+	rows, err := db.Query(q, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -193,17 +214,29 @@ type UsageModelPoint struct {
 
 // UsageModelByDay 返回最近 days 天按「日期 × 模型」拆分的用量，按日期升序、模型名升序。
 func UsageModelByDay(db *sql.DB, days int) ([]UsageModelPoint, error) {
+	return UsageModelByDayFor(db, days, -1)
+}
+
+// UsageModelByDayFor 同 UsageModelByDay；ownerID >= 0 时只统计该用户的日志。
+func UsageModelByDayFor(db *sql.DB, days int, ownerID int64) ([]UsageModelPoint, error) {
 	if days <= 0 {
 		days = 7
 	}
-	rows, err := db.Query(`
+	q := `
 		SELECT day_key AS day,
 			COALESCE(display_model, 'unknown'),
 			COUNT(*), SUM(total_tokens)
 		FROM request_logs
-		WHERE created_at >= ?
+		WHERE created_at >= ?`
+	args := []any{unixDayStart(days - 1)}
+	if ownerID >= 0 {
+		q += ` AND user_id = ?`
+		args = append(args, ownerID)
+	}
+	q += `
 		GROUP BY day_key, display_model
-		ORDER BY day_key ASC, display_model ASC`, unixDayStart(days-1))
+		ORDER BY day_key ASC, display_model ASC`
+	rows, err := db.Query(q, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -223,10 +256,15 @@ func UsageModelByDay(db *sql.DB, days int) ([]UsageModelPoint, error) {
 
 // UsageByDay 返回最近 days 天（含今天）每天聚合，不足的日期补零。
 func UsageByDay(db *sql.DB, days int) ([]UsagePoint, error) {
+	return UsageByDayFor(db, days, -1)
+}
+
+// UsageByDayFor 同 UsageByDay；ownerID >= 0 时只统计该用户的日志。
+func UsageByDayFor(db *sql.DB, days int, ownerID int64) ([]UsagePoint, error) {
 	if days <= 0 {
 		days = 7
 	}
-	rows, err := db.Query(`
+	q := `
 		SELECT day_key AS day,
 			COUNT(*),
 			SUM(CASE WHEN status='success' THEN 1 ELSE 0 END),
@@ -234,9 +272,16 @@ func UsageByDay(db *sql.DB, days int) ([]UsagePoint, error) {
 			SUM(total_tokens),
 			SUM(prompt_tokens)
 		FROM request_logs
-		WHERE created_at >= ?
+		WHERE created_at >= ?`
+	args := []any{unixDayStart(days - 1)}
+	if ownerID >= 0 {
+		q += ` AND user_id = ?`
+		args = append(args, ownerID)
+	}
+	q += `
 		GROUP BY day_key
-		ORDER BY day_key ASC`, unixDayStart(days-1))
+		ORDER BY day_key ASC`
+	rows, err := db.Query(q, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -277,6 +322,11 @@ type UsageSummary struct {
 
 // UsageSummaryRange 返回 [from,to] 区间汇总；from<=0 则统计全部。
 func UsageSummaryRange(db *sql.DB, from int64) (UsageSummary, error) {
+	return UsageSummaryRangeFor(db, from, -1)
+}
+
+// UsageSummaryRangeFor 同 UsageSummaryRange；ownerID >= 0 时只统计该用户的日志。
+func UsageSummaryRangeFor(db *sql.DB, from, ownerID int64) (UsageSummary, error) {
 	var s UsageSummary
 	q := `
 		SELECT COUNT(*),
@@ -287,9 +337,17 @@ func UsageSummaryRange(db *sql.DB, from int64) (UsageSummary, error) {
 			SUM(completion_tokens)
 		FROM request_logs`
 	args := []any{}
+	clauses := []string{}
 	if from > 0 {
-		q += ` WHERE created_at >= ?`
+		clauses = append(clauses, "created_at >= ?")
 		args = append(args, from)
+	}
+	if ownerID >= 0 {
+		clauses = append(clauses, "user_id = ?")
+		args = append(args, ownerID)
+	}
+	if len(clauses) > 0 {
+		q += ` WHERE ` + strings.Join(clauses, " AND ")
 	}
 	// 无日志时 SUM 返回 NULL，需用 Null 类型承接
 	var req, suc, errs, tok, ptok, ctok sql.NullInt64
@@ -313,6 +371,11 @@ type ModelUsage struct {
 
 // UsageByModel 按模型聚合区间 [from,to) 的用量，返回各模型降序。
 func UsageByModel(db *sql.DB, from, to int64) ([]ModelUsage, error) {
+	return UsageByModelFor(db, from, to, -1)
+}
+
+// UsageByModelFor 同 UsageByModel；ownerID >= 0 时只统计该用户的日志。
+func UsageByModelFor(db *sql.DB, from, to, ownerID int64) ([]ModelUsage, error) {
 	args := []any{}
 	q := `
 		SELECT display_model,
@@ -328,6 +391,10 @@ func UsageByModel(db *sql.DB, from, to int64) ([]ModelUsage, error) {
 	if to > 0 {
 		q += ` AND created_at < ?`
 		args = append(args, to)
+	}
+	if ownerID >= 0 {
+		q += ` AND user_id = ?`
+		args = append(args, ownerID)
 	}
 	q += ` GROUP BY display_model ORDER BY SUM(CASE WHEN status='success' THEN total_tokens ELSE 0 END) DESC`
 
@@ -361,14 +428,26 @@ type ChannelDayStats struct {
 
 // ChannelStatsToday 返回各渠道今日请求统计（含未发生请求的渠道）。
 func ChannelStatsToday(db *sql.DB) ([]ChannelDayStats, error) {
-	rows, err := db.Query(`
+	return ChannelStatsTodayFor(db, -1)
+}
+
+// ChannelStatsTodayFor 同 ChannelStatsToday；ownerID >= 0 时只统计该用户的渠道与请求。
+func ChannelStatsTodayFor(db *sql.DB, ownerID int64) ([]ChannelDayStats, error) {
+	q := `
 		SELECT ch.id, ch.name, ch.health_state,
 			SUM(CASE WHEN lg.created_at >= ? THEN 1 ELSE 0 END),
 			SUM(CASE WHEN lg.created_at >= ? AND lg.status != 'success' THEN 1 ELSE 0 END)
 		FROM channels ch
-		LEFT JOIN request_logs lg ON lg.channel_id = ch.id
+		LEFT JOIN request_logs lg ON lg.channel_id = ch.id`
+	args := []any{dayStart(), dayStart()}
+	if ownerID >= 0 {
+		q += ` AND lg.user_id = ? WHERE ch.user_id = ?`
+		args = append(args, ownerID, ownerID)
+	}
+	q += `
 		GROUP BY ch.id
-		ORDER BY ch.id ASC`, dayStart(), dayStart())
+		ORDER BY ch.id ASC`
+	rows, err := db.Query(q, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -397,12 +476,25 @@ func DeleteOldLogs(db *sql.DB, cutoff int64) (int64, error) {
 
 // RecentFailures 最近 N 条失败日志。
 func RecentFailures(db *sql.DB, n int) ([]*models.RequestLog, error) {
+	return RecentFailuresFor(db, n, -1)
+}
+
+// RecentFailuresFor 同 RecentFailures；ownerID >= 0 时只返回该用户的失败日志。
+func RecentFailuresFor(db *sql.DB, n int, ownerID int64) ([]*models.RequestLog, error) {
 	if n <= 0 || n > 50 {
 		n = 10
 	}
-	rows, err := db.Query(`SELECT `+queryLogSelect+` FROM request_logs lg
+	q := `SELECT ` + queryLogSelect + ` FROM request_logs lg
 		LEFT JOIN channels ch ON ch.id = lg.channel_id
-		WHERE lg.status != 'success' ORDER BY lg.id DESC LIMIT ?`, n)
+		WHERE lg.status != 'success'`
+	args := []any{}
+	if ownerID >= 0 {
+		q += ` AND lg.user_id = ?`
+		args = append(args, ownerID)
+	}
+	q += ` ORDER BY lg.id DESC LIMIT ?`
+	args = append(args, n)
+	rows, err := db.Query(q, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -410,7 +502,7 @@ func RecentFailures(db *sql.DB, n int) ([]*models.RequestLog, error) {
 	var out []*models.RequestLog
 	for rows.Next() {
 		l := &models.RequestLog{}
-		if err := rows.Scan(&l.ID, &l.DisplayModel, &l.ChannelID, &l.KeyID, &l.ChannelName, &l.UpstreamModel,
+		if err := rows.Scan(&l.ID, &l.UserID, &l.DisplayModel, &l.ChannelID, &l.KeyID, &l.ChannelName, &l.UpstreamModel,
 			&l.PromptTokens, &l.CompletionTokens, &l.TotalTokens, &l.LatencyMS,
 			&l.Status, &l.ErrorCode, &l.Stream, &l.CreatedAt); err != nil {
 			return nil, err

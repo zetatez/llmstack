@@ -26,7 +26,7 @@ vim config.yaml          # 填 admin_token 与 encrypt_seed
 chmod 644 config.yaml    # 容器内以 uid 10001 运行，必须可读
 ```
 
-配置键：`http_addr`、`db_path`、`admin_token`、`encrypt_seed`、`gateway_prefix`、`log_level`、`tz`、`proxy`、`trusted_proxies`、`session_ttl_hours`、`shutdown_grace`。容器启动命令为 `-config /app/config.yaml`，compose 将 `./config.yaml` 只读挂载到该路径；改完配置后执行 `make restart` 生效。
+配置键：`http_addr`、`db_path`、`admin_token`、`encrypt_seed`、`gateway_prefix`、`log_level`、`tz`、`proxy`、`trusted_proxies`、`session_ttl_hours`、`session_secret`、`cookie_secure`、`admin_email`、`admin_password`、`smtp`、`shutdown_grace`。容器启动命令为 `-config /app/config.yaml`，compose 将 `./config.yaml` 只读挂载到该路径；改完配置后执行 `make restart` 生效。
 
 ### 第 3 步：构建并启动
 ```bash
@@ -50,6 +50,13 @@ curl -o /dev/null -w '%{http_code}\n' http://<服务器IP>:3210/   # → 200（�
    - **API Key**: 在 **API Key** 页面创建的 `sk-xxx`
 
 > 单用户模式：没有用户账号与用户门户；所有渠道、Key、路由与令牌均为全局，由管理员统一维护。
+
+### 多用户认证与遗留数据迁移
+
+- 用户通过 `POST /api/auth/send-code` 获取邮箱 6 位验证码，`POST /api/auth/register` 携带邮箱+验证码+密码完成注册，再以 `POST /api/auth/login` 登录；`POST /api/auth/logout` 与 `GET /api/auth/me` 管理会话。密码用 bcrypt 哈希保存，验证码与会话令牌均只存哈希（验证码 10 分钟有效，最多尝试 5 次），Cookie 为 httpOnly + SameSite=Lax，HTTPS 下带 Secure。
+- 发送验证码需在 `config.yaml` 配置 `smtp.host`、`smtp.port`、`smtp.username`、`smtp.password`、`smtp.from`、`smtp.tls`（465 端口为隐式 TLS，其余默认 STARTTLS；未配置时发送接口返回 503）。
+- 配置 `admin_email` + `admin_password`（或环境变量 `LLMSTACK_ADMIN_EMAIL` / `LLMSTACK_ADMIN_PASSWORD`）后，首次启动会创建管理员账户（密码只存哈希）并将旧单用户数据（渠道、Key、路由、网关令牌、日志）归属回填给该管理员；管理员已存在时不会覆盖其密码。未配置时旧数据保持 `user_id=0`，仅管理员令牌可见，新注册用户无法访问。
+- 可选环境变量：`LLMSTACK_DB_PATH`、`LLMSTACK_SESSION_SECRET`（会话令牌 HMAC 密钥）、`LLMSTACK_SESSION_TTL_HOURS`（会话有效期，默认 720）、`LLMSTACK_COOKIE_SECURE`（true/false）。
 
 ## 二、常用运维
 

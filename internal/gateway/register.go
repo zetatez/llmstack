@@ -46,6 +46,21 @@ func Register(v1 *gin.RouterGroup, a *app.App, bus *logbus.Bus, pen *router.Pena
 
 const ctxTokenKey = "llmgate.token"
 
+// tokenOwnerID 返回当前网关请求令牌的归属用户 id（0 = 管理员/遗留）。
+func tokenOwnerID(c *gin.Context) int64 {
+	if v, ok := c.Get(ctxTokenKey); ok {
+		if t, ok := v.(*models.GatewayToken); ok && t != nil {
+			return t.UserID
+		}
+	}
+	return 0
+}
+
+// routerFor 构造按令牌归属用户隔离的 Router。
+func routerFor(c *gin.Context, a *app.App, pen *router.Penalizer) *router.Router {
+	return router.NewForOwner(a, pen, tokenOwnerID(c))
+}
+
 // writeError replies with the OpenAI error envelope {"error":{"message","type"}}.
 func writeError(c *gin.Context, status int, message, typ string) {
 	c.JSON(status, gin.H{"error": gin.H{"message": message, "type": typ}})
@@ -179,13 +194,15 @@ func buildPassHeaders(h http.Header) map[string]string {
 
 func handleListModels(a *app.App) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		// 共享池：只要渠道下有任一启用 Key（含管理员/其他用户的 Key）即可用，
-		// 不要求当前用户自己在该渠道录入过 Key。
+		owner := tokenOwnerID(c)
 		rows, err := a.DB.Query(`
 			SELECT DISTINCT mr.display_name FROM model_routes mr
 			JOIN channels ch ON ch.id = mr.channel_id
 			WHERE mr.enabled = 1 AND ch.enabled = 1
-				AND EXISTS (SELECT 1 FROM channel_keys ck WHERE ck.channel_id = ch.id AND ck.enabled = 1)`)
+				AND mr.user_id = ? AND ch.user_id = ?
+				AND EXISTS (SELECT 1 FROM channel_keys ck
+					WHERE ck.channel_id = ch.id AND ck.enabled = 1 AND ck.user_id = ?)`,
+			owner, owner, owner)
 		if err != nil {
 			writeError(c, http.StatusInternalServerError, "query models failed", "server_error")
 			return
@@ -234,9 +251,10 @@ func handleForward(a *app.App, bus *logbus.Bus, pen *router.Penalizer, upstreamP
 
 		tokenAny, _ := c.Get(ctxTokenKey)
 		token := tokenAny.(*models.GatewayToken)
-		rt := router.New(a, pen)
+		rt := routerFor(c, a, pen)
 
 		logEntry := &models.RequestLog{
+			UserID:       token.UserID,
 			DisplayModel: meta.Model,
 			Stream:       boolToInt(meta.Stream),
 			CreatedAt:    models.Now(),

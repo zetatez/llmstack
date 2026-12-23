@@ -93,16 +93,16 @@ type channelCount struct {
 	routeCount int
 }
 
-func channelCounts(db *sql.DB) (map[int64]channelCount, error) {
+func channelCounts(db *sql.DB, ownerID int64) (map[int64]channelCount, error) {
 	out := map[int64]channelCount{}
 	for _, q := range []struct {
 		sql string
 		set func(*channelCount, int)
 	}{
-		{`SELECT channel_id, COUNT(*) FROM channel_keys GROUP BY channel_id`, func(c *channelCount, n int) { c.keyCount = n }},
-		{`SELECT channel_id, COUNT(*) FROM model_routes GROUP BY channel_id`, func(c *channelCount, n int) { c.routeCount = n }},
+		{`SELECT channel_id, COUNT(*) FROM channel_keys WHERE user_id=? GROUP BY channel_id`, func(c *channelCount, n int) { c.keyCount = n }},
+		{`SELECT channel_id, COUNT(*) FROM model_routes WHERE user_id=? GROUP BY channel_id`, func(c *channelCount, n int) { c.routeCount = n }},
 	} {
-		rows, err := db.Query(q.sql)
+		rows, err := db.Query(q.sql, ownerID)
 		if err != nil {
 			return nil, err
 		}
@@ -124,12 +124,12 @@ func channelCounts(db *sql.DB) (map[int64]channelCount, error) {
 
 func listChannels(a *app.App) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		list, err := store.ListChannels(a.DB)
+		list, err := store.ListChannelsByUser(a.DB, currentOwnerID(c))
 		if err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
-		if counts, err := channelCounts(a.DB); err == nil {
+		if counts, err := channelCounts(a.DB, currentOwnerID(c)); err == nil {
 			for _, ch := range list {
 				if n, ok := counts[ch.ID]; ok {
 					ch.KeyCount, ch.RouteCount = n.keyCount, n.routeCount
@@ -146,7 +146,7 @@ func getChannel(a *app.App) gin.HandlerFunc {
 		if !ok {
 			return
 		}
-		ch, err := store.GetChannel(a.DB, id)
+		ch, err := store.GetChannelForUser(a.DB, id, currentOwnerID(c))
 		if err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
@@ -170,6 +170,7 @@ func createChannel(a *app.App) gin.HandlerFunc {
 			return
 		}
 		ch := b.toModel()
+		ch.UserID = currentOwnerID(c)
 		id, err := store.CreateChannel(a.DB, ch)
 		if err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
@@ -189,7 +190,7 @@ func createChannel(a *app.App) gin.HandlerFunc {
 					return
 				}
 			}
-			if err := encryptAndAddKeyItems(a, id, entries); err != nil {
+			if err := encryptAndAddKeyItems(a, id, currentOwnerID(c), entries); err != nil {
 				c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 				return
 			}
@@ -220,7 +221,7 @@ func updateChannel(a *app.App) gin.HandlerFunc {
 		if !decode(c, &b) {
 			return
 		}
-		cur, err := store.GetChannel(a.DB, id)
+		cur, err := store.GetChannelForUser(a.DB, id, currentOwnerID(c))
 		if err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
@@ -264,7 +265,7 @@ func updateChannel(a *app.App) gin.HandlerFunc {
 				cur.ExtraHeaders = string(hb)
 			}
 		}
-		if err := store.UpdateChannel(a.DB, cur); err != nil {
+		if err := store.UpdateChannelForUser(a.DB, cur); err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
@@ -279,7 +280,7 @@ func deleteChannel(a *app.App) gin.HandlerFunc {
 		if !ok {
 			return
 		}
-		if err := store.DeleteChannel(a.DB, id); err != nil {
+		if err := store.DeleteChannelForUser(a.DB, id, currentOwnerID(c)); err != nil {
 			if errors.Is(err, store.ErrNotFound) {
 				c.JSON(http.StatusNotFound, gin.H{"error": "channel not found"})
 				return
@@ -299,7 +300,7 @@ func testChannel(a *app.App) gin.HandlerFunc {
 		if !ok {
 			return
 		}
-		ch, err := store.GetChannel(a.DB, id)
+		ch, err := store.GetChannelForUser(a.DB, id, currentOwnerID(c))
 		if err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
@@ -348,7 +349,7 @@ func revealKey(a *app.App) gin.HandlerFunc {
 		if !ok {
 			return
 		}
-		key, err := store.GetChannelKey(a.DB, id)
+		key, err := store.GetChannelKeyForUser(a.DB, id, currentOwnerID(c))
 		if err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
@@ -373,7 +374,7 @@ func testKey(a *app.App) gin.HandlerFunc {
 		if !ok {
 			return
 		}
-		key, err := store.GetChannelKey(a.DB, id)
+		key, err := store.GetChannelKeyForUser(a.DB, id, currentOwnerID(c))
 		if err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
@@ -382,7 +383,7 @@ func testKey(a *app.App) gin.HandlerFunc {
 			c.JSON(http.StatusNotFound, gin.H{"error": "key not found"})
 			return
 		}
-		ch, err := store.GetChannel(a.DB, key.ChannelID)
+		ch, err := store.GetChannelForUser(a.DB, key.ChannelID, currentOwnerID(c))
 		if err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
@@ -475,12 +476,18 @@ func listKeys(a *app.App) gin.HandlerFunc {
 		if !ok {
 			return
 		}
-		// 渠道启用状态用于计算 Key 的"有效状态"（不修改 Key 存储值）
-		channelEnabled := 0
-		if ch, err := store.GetChannel(a.DB, id); err == nil && ch != nil {
-			channelEnabled = ch.Enabled
+		ch, err := store.GetChannelForUser(a.DB, id, currentOwnerID(c))
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			return
 		}
-		keys, err := store.ListChannelKeys(a.DB, id)
+		if ch == nil {
+			c.JSON(http.StatusNotFound, gin.H{"error": "channel not found"})
+			return
+		}
+		// 渠道启用状态用于计算 Key 的"有效状态"（不修改 Key 存储值）
+		channelEnabled := ch.Enabled
+		keys, err := store.ListChannelKeysByUser(a.DB, id, currentOwnerID(c))
 		if err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
@@ -561,6 +568,10 @@ func addKeys(a *app.App) gin.HandlerFunc {
 		if !ok {
 			return
 		}
+		if ch, err := store.GetChannelForUser(a.DB, id, currentOwnerID(c)); err != nil || ch == nil {
+			c.JSON(http.StatusNotFound, gin.H{"error": "channel not found"})
+			return
+		}
 		var b addKeysBody
 		if !decode(c, &b) {
 			return
@@ -580,7 +591,7 @@ func addKeys(a *app.App) gin.HandlerFunc {
 				return
 			}
 		}
-		if err := encryptAndAddKeyItems(a, id, entries); err != nil {
+		if err := encryptAndAddKeyItems(a, id, currentOwnerID(c), entries); err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
@@ -588,7 +599,7 @@ func addKeys(a *app.App) gin.HandlerFunc {
 	}
 }
 
-func encryptAndAddKeyItems(a *app.App, channelID int64, entries []keyEntry) error {
+func encryptAndAddKeyItems(a *app.App, channelID, ownerID int64, entries []keyEntry) error {
 	items := make([]store.KeyInput, 0, len(entries))
 	for _, e := range entries {
 		ak, sk, err := entrySecret(e)
@@ -605,7 +616,7 @@ func encryptAndAddKeyItems(a *app.App, channelID int64, entries []keyEntry) erro
 				return err
 			}
 		}
-		items = append(items, store.KeyInput{Name: e.Name, Source: e.Source, Remark: e.Remark, Encrypted: skEnc, AKEncrypted: akEnc})
+		items = append(items, store.KeyInput{UserID: ownerID, Name: e.Name, Source: e.Source, Remark: e.Remark, Encrypted: skEnc, AKEncrypted: akEnc})
 	}
 	if err := store.AddChannelKeys(a.DB, channelID, items); err != nil {
 		return err
@@ -633,7 +644,7 @@ func updateKey(a *app.App, pen *router.Penalizer) gin.HandlerFunc {
 		if !decode(c, &b) {
 			return
 		}
-		cur, err := store.GetChannelKey(a.DB, id)
+		cur, err := store.GetChannelKeyForUser(a.DB, id, currentOwnerID(c))
 		if err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
@@ -700,7 +711,11 @@ func deleteKey(a *app.App) gin.HandlerFunc {
 		if !ok {
 			return
 		}
-		if err := store.DeleteChannelKey(a.DB, id); err != nil {
+		if err := store.DeleteChannelKeyForUser(a.DB, id, currentOwnerID(c)); err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				c.JSON(http.StatusNotFound, gin.H{"error": "key not found"})
+				return
+			}
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}

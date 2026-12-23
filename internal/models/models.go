@@ -2,9 +2,23 @@ package models
 
 import "time"
 
-// GatewayToken 是网关消费令牌（sk-xxx）：管理员可维护多个，供不同客户端使用。
+// User 是注册用户（邮箱 + 密码登录）。
+type User struct {
+	ID           int64  `json:"id"`
+	Email        string `json:"email"`
+	Name         string `json:"name"`
+	PasswordHash string `json:"-"`
+	Status       int    `json:"status"` // 1 启用 / 0 禁用
+	CreatedAt    int64  `json:"created_at"`
+	UpdatedAt    int64  `json:"updated_at"`
+	LastLoginAt  int64  `json:"last_login_at"`
+}
+
+// GatewayToken 是网关消费令牌（sk-xxx）。UserID=0 属于管理员（全局），
+// 普通用户只能管理并看到自己的令牌。
 type GatewayToken struct {
 	ID         int64  `json:"id"`
+	UserID     int64  `json:"user_id"`      // 0 = 管理员/全局令牌
 	Name       string `json:"name"`         // 备注名，便于区分用途
 	TokenHash  string `json:"-"`            // 令牌哈希（鉴权用）
 	TokenEnc   string `json:"-"`            // AES 加密的令牌（支持回显）
@@ -17,6 +31,7 @@ type GatewayToken struct {
 // Channel 表示一个上游套餐（渠道）。
 type Channel struct {
 	ID            int64  `json:"id"`
+	UserID        int64  `json:"user_id"`
 	Name          string `json:"name"`
 	BaseURL       string `json:"base_url"`
 	Adapter       string `json:"adapter"`
@@ -39,6 +54,7 @@ type Channel struct {
 type ChannelKey struct {
 	ID          int64  `json:"id"`
 	ChannelID   int64  `json:"channel_id"`
+	UserID      int64  `json:"user_id"`
 	Name        string `json:"name"`   // Key 备注名，便于区分管理
 	Source      string `json:"source"` // 来源（如官网/中转/朋友）
 	Remark      string `json:"remark"` // 备注
@@ -54,6 +70,7 @@ type ChannelKey struct {
 // ModelRoute 定义对外模型名到上游渠道的映射。
 type ModelRoute struct {
 	ID            int64  `json:"id"`
+	UserID        int64  `json:"user_id"`
 	DisplayName   string `json:"display_name"`
 	ChannelID     int64  `json:"channel_id"`
 	UpstreamModel string `json:"upstream_model"`
@@ -69,6 +86,7 @@ type ModelRoute struct {
 // RequestLog 记录一次网关转发的用量与结果。
 type RequestLog struct {
 	ID               int64  `json:"id"`
+	UserID           int64  `json:"user_id"`
 	DisplayModel     string `json:"display_model"`
 	ChannelID        int64  `json:"channel_id"`
 	KeyID            int64  `json:"key_id"`

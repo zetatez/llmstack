@@ -39,7 +39,7 @@ func handleDeepgramListenHTTP(a *app.App, bus *logbus.Bus, pen *router.Penalizer
 			c.JSON(http.StatusRequestEntityTooLarge, gin.H{"error": gin.H{"message": "request body too large", "type": "invalid_request_error"}})
 			return
 		}
-		rt := router.New(a, pen)
+		rt := routerFor(c, a, pen)
 		all, err := rt.Candidates(c.Request.Context(), model)
 		if err != nil {
 			log.Printf("gateway: list candidates failed (model %q): %v", model, err)
@@ -61,7 +61,7 @@ func handleDeepgramListenHTTP(a *app.App, bus *logbus.Bus, pen *router.Penalizer
 		if ct == "" {
 			ct = "application/octet-stream"
 		}
-		logEntry := &models.RequestLog{DisplayModel: model, CreatedAt: models.Now()}
+		logEntry := &models.RequestLog{UserID: tokenOwnerID(c), DisplayModel: model, CreatedAt: models.Now()}
 		start := time.Now()
 		res, ferr := rt.ForwardRawCandidates(c.Request.Context(), cands, body, model, "/v1/listen", http.MethodPost, ct, buildPassHeaders(c.Request.Header), false,
 			func(upstreamModel string) ([]byte, string, string, error) {
@@ -136,7 +136,7 @@ func handleDeepgramListen(a *app.App, bus *logbus.Bus, pen *router.Penalizer) gi
 			c.JSON(http.StatusBadRequest, gin.H{"error": gin.H{"message": "missing model query parameter", "type": "invalid_request_error"}})
 			return
 		}
-		rt := router.New(a, pen)
+		rt := routerFor(c, a, pen)
 		all, err := rt.Candidates(c.Request.Context(), model)
 		if err != nil {
 			log.Printf("gateway: list candidates failed (model %q): %v", model, err)
@@ -183,6 +183,7 @@ func handleDeepgramListen(a *app.App, bus *logbus.Bus, pen *router.Penalizer) gi
 		dur := time.Since(start)
 		tokens := int64(math.Ceil(dur.Seconds() * audioTokensPerSecond))
 		le := &models.RequestLog{
+			UserID:        tokenOwnerID(c),
 			DisplayModel:  model,
 			ChannelID:     cand.Channel.ID,
 			KeyID:         key.ID,

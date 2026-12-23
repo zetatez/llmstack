@@ -69,12 +69,12 @@ func TestErrorResponsesUseOpenAIEnvelope(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := scan.db.Exec(`CREATE TABLE model_routes (
-		id INTEGER PRIMARY KEY, display_name TEXT, channel_id INTEGER,
+		id INTEGER PRIMARY KEY, user_id INTEGER, display_name TEXT, channel_id INTEGER,
 		upstream_model TEXT, priority INTEGER, weight INTEGER, enabled INTEGER)`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := scan.db.Exec(`INSERT INTO model_routes (display_name, channel_id, upstream_model, priority, weight, enabled)
-		VALUES (NULL, ?, 'm', 0, 1, 1)`, chID); err != nil {
+	if _, err := scan.db.Exec(`INSERT INTO model_routes (user_id, display_name, channel_id, upstream_model, priority, weight, enabled)
+		VALUES (0, NULL, ?, 'm', 0, 1, 1)`, chID); err != nil {
 		t.Fatal(err)
 	}
 	rec = scan.doAuth(http.MethodGet, "/v1/models", "")

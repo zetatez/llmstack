@@ -64,7 +64,7 @@ func handleRealtime(a *app.App, bus *logbus.Bus, pen *router.Penalizer) gin.Hand
 			c.JSON(http.StatusBadRequest, gin.H{"error": gin.H{"message": "missing model query parameter", "type": "invalid_request_error"}})
 			return
 		}
-		rt := router.New(a, pen)
+		rt := routerFor(c, a, pen)
 		cands, err := rt.Candidates(c.Request.Context(), model)
 		if err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": gin.H{"message": err.Error(), "type": "internal_error"}})
@@ -99,6 +99,7 @@ func handleRealtime(a *app.App, bus *logbus.Bus, pen *router.Penalizer) gin.Hand
 		dur := time.Since(start)
 		tokens := int64(math.Ceil(dur.Seconds() * audioTokensPerSecond))
 		le := &models.RequestLog{
+			UserID:        tokenOwnerID(c),
 			DisplayModel:  model,
 			ChannelID:     cand.Channel.ID,
 			KeyID:         key.ID,

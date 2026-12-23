@@ -1,0 +1,28 @@
+export const MIN_PASSWORD_LENGTH = 8
+
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
+
+export function isValidEmail(email: string): boolean {
+  return EMAIL_RE.test(email.trim())
+}
+
+export function isValidPassword(password: string): boolean {
+  return password.length >= MIN_PASSWORD_LENGTH
+}
+
+/** 返回第一条本地校验错误，通过时返回空字符串。 */
+export function validateCredentials(email: string, password: string): string {
+  if (!isValidEmail(email)) return 'Enter a valid email address.'
+  if (!isValidPassword(password)) return `Password must be at least ${MIN_PASSWORD_LENGTH} characters.`
+  return ''
+}
+
+/** 注册时的验证码校验（6 位数字）。 */
+export function validateRegisterCode(code: string): string {
+  if (!/^\d{6}$/.test(code.trim())) return 'Enter the 6-digit verification code sent to your email.'
+  return ''
+}
+
+export function validateRegistration(email: string, password: string, code: string): string {
+  return validateCredentials(email, password) || validateRegisterCode(code)
+}

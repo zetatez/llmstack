@@ -254,7 +254,6 @@ func TestParseIDAndDecode(t *testing.T) {
 	}
 }
 
-
 // ---- channels.go ----
 
 func TestChannelsCRUD(t *testing.T) {
@@ -429,8 +428,8 @@ func TestChannelValidationAndKeys(t *testing.T) {
 	if w := do(r, http.MethodDelete, basePath+"/channels/keys/"+fmt.Sprint(keyID), "", tok, ""); w.Code != http.StatusOK {
 		t.Fatalf("delete key = %d, body=%s", w.Code, w.Body.String())
 	}
-	if w := do(r, http.MethodDelete, basePath+"/channels/keys/9999", "", tok, ""); w.Code != http.StatusInternalServerError {
-		t.Fatalf("delete missing key = %d, want 500", w.Code)
+	if w := do(r, http.MethodDelete, basePath+"/channels/keys/9999", "", tok, ""); w.Code != http.StatusNotFound {
+		t.Fatalf("delete missing key = %d, want 404", w.Code)
 	}
 }
 

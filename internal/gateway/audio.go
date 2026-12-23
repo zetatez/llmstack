@@ -396,10 +396,11 @@ func handleAudioTranscription(a *app.App, bus *logbus.Bus, pen *router.Penalizer
 			return
 		}
 
-		rt := router.New(a, pen)
+		rt := routerFor(c, a, pen)
 		passHeaders := buildPassHeaders(c.Request.Header)
 
 		logEntry := &models.RequestLog{
+			UserID:       tokenOwnerID(c),
 			DisplayModel: model,
 			CreatedAt:    models.Now(),
 		}
@@ -478,10 +479,11 @@ func handleAudioSpeech(a *app.App, bus *logbus.Bus, pen *router.Penalizer) gin.H
 			return
 		}
 
-		rt := router.New(a, pen)
+		rt := routerFor(c, a, pen)
 		passHeaders := buildPassHeaders(c.Request.Header)
 
 		logEntry := &models.RequestLog{
+			UserID:       tokenOwnerID(c),
 			DisplayModel: meta.Model,
 			CreatedAt:    models.Now(),
 		}

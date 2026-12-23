@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { logoutAdmin } from '../api/client'
+import { useAuthStore } from '../stores/auth'
 import { SwitchButton } from '@element-plus/icons-vue'
 
 const route = useRoute()
 const router = useRouter()
+const auth = useAuthStore()
 
 const menus = [
   { path: '/dashboard', label: 'Overview', icon: 'Odometer' },
@@ -17,10 +18,11 @@ const menus = [
 ]
 
 const active = computed(() => route.path)
+const email = computed(() => auth.user?.email || '')
 
 async function logout() {
-  await logoutAdmin()
-  router.push('/login')
+  await auth.signOut()
+  await router.replace({ name: 'login' })
 }
 </script>
 
@@ -35,8 +37,8 @@ async function logout() {
         <el-menu-item v-for="m in menus" :key="m.path" :index="m.path">{{ m.label }}</el-menu-item>
       </el-menu>
       <div class="right">
-        <span class="who">Admin</span>
-        <el-button link type="danger" size="small" @click="logout">
+        <span class="who" :title="email">{{ email }}</span>
+        <el-button link type="danger" size="small" :loading="auth.loading" @click="logout">
           <el-icon><SwitchButton /></el-icon>&nbsp;Logout
         </el-button>
       </div>
@@ -132,6 +134,10 @@ async function logout() {
 .who {
   color: var(--ll-muted);
   font-size: 11.5px;
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .main {
   flex: 1;
@@ -151,9 +157,11 @@ async function logout() {
 }
 
 @media (max-width: 900px) {
-  .logo-text,
-  .who {
+  .logo-text {
     display: none;
+  }
+  .who {
+    max-width: 110px;
   }
   .main {
     padding: 12px;
@@ -178,6 +186,9 @@ async function logout() {
   }
   .right {
     gap: 4px;
+  }
+  .who {
+    max-width: 88px;
   }
   .right :deep(.el-button) {
     padding: 4px 2px;

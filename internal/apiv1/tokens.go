@@ -44,7 +44,7 @@ func toGatewayTokenView(a *app.App, t *models.GatewayToken, plain string) gatewa
 
 func listGatewayTokens(a *app.App) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		list, err := store.ListGatewayTokens(a.DB)
+		list, err := store.ListGatewayTokensByUser(a.DB, currentOwnerID(c))
 		if err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
@@ -80,7 +80,7 @@ func createGatewayToken(a *app.App) gin.HandlerFunc {
 			exp = models.Now() + b.ExpiresInDays*24*3600
 		}
 		t := &models.GatewayToken{
-			Name: name, TokenHash: app.HashToken(plain), TokenEnc: enc,
+			UserID: currentOwnerID(c), Name: name, TokenHash: app.HashToken(plain), TokenEnc: enc,
 			Enabled: 1, ExpiresAt: exp, CreatedAt: models.Now(),
 		}
 		id, err := store.CreateGatewayToken(a.DB, t)
@@ -100,7 +100,7 @@ func revealGatewayToken(a *app.App) gin.HandlerFunc {
 		if !ok {
 			return
 		}
-		t, err := store.GetGatewayToken(a.DB, id)
+		t, err := store.GetGatewayTokenForUser(a.DB, id, currentOwnerID(c))
 		if err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
@@ -136,7 +136,7 @@ func updateGatewayToken(a *app.App) gin.HandlerFunc {
 		if !decode(c, &b) {
 			return
 		}
-		t, err := store.GetGatewayToken(a.DB, id)
+		t, err := store.GetGatewayTokenForUser(a.DB, id, currentOwnerID(c))
 		if err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
@@ -161,8 +161,13 @@ func updateGatewayToken(a *app.App) gin.HandlerFunc {
 				t.ExpiresAt = 0
 			}
 		}
-		if err := store.UpdateGatewayToken(a.DB, t); err != nil {
+		updated, err := store.UpdateGatewayTokenForUser(a.DB, t)
+		if err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			return
+		}
+		if !updated {
+			c.JSON(http.StatusNotFound, gin.H{"error": "token not found"})
 			return
 		}
 		a.InvalidateGatewayTokenCache(t.TokenHash)
@@ -176,7 +181,7 @@ func rotateGatewayToken(a *app.App) gin.HandlerFunc {
 		if !ok {
 			return
 		}
-		t, err := store.GetGatewayToken(a.DB, id)
+		t, err := store.GetGatewayTokenForUser(a.DB, id, currentOwnerID(c))
 		if err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
@@ -192,8 +197,13 @@ func rotateGatewayToken(a *app.App) gin.HandlerFunc {
 		}
 		oldHash := t.TokenHash
 		newHash := app.HashToken(plain)
-		if err := store.SetGatewayTokenSecret(a.DB, id, newHash, enc); err != nil {
+		changed, err := store.SetGatewayTokenSecretForUser(a.DB, id, currentOwnerID(c), newHash, enc)
+		if err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			return
+		}
+		if !changed {
+			c.JSON(http.StatusNotFound, gin.H{"error": "token not found"})
 			return
 		}
 		// 旧哈希与新哈希都失效：旧 key 立即停止鉴权，新 key 立即可用。
@@ -211,11 +221,16 @@ func deleteGatewayToken(a *app.App) gin.HandlerFunc {
 			return
 		}
 		// 删除前取出哈希，确保已缓存的鉴权结果立即失效。
-		if t, err := store.GetGatewayToken(a.DB, id); err == nil && t != nil {
+		if t, err := store.GetGatewayTokenForUser(a.DB, id, currentOwnerID(c)); err == nil && t != nil {
 			a.InvalidateGatewayTokenCache(t.TokenHash)
 		}
-		if err := store.DeleteGatewayToken(a.DB, id); err != nil {
+		deleted, err := store.DeleteGatewayTokenForUser(a.DB, id, currentOwnerID(c))
+		if err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			return
+		}
+		if !deleted {
+			c.JSON(http.StatusNotFound, gin.H{"error": "token not found"})
 			return
 		}
 		c.JSON(http.StatusOK, gin.H{"data": "deleted"})

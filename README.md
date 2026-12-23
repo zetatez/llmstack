@@ -25,7 +25,9 @@ flowchart LR
 
 ## Features
 
-- Single-user: only the admin signs in (admin token); there is no user portal or account system.
+- Multi-user: users register with an email verification code and sign in with email/password (bcrypt hash, server-side session cookie).
+  The admin can still sign in with the admin token; legacy single-user data is owned by the
+  bootstrap admin account (or kept inaccessible to newly registered users until an admin claims it).
 - Shared upstream key pool: admins record API keys per channel. A key may be a plain value (`sk-...`) or an `AK:SK` pair; the admin can copy the full key, the AK, or the SK separately from the key list.
 - Global gateway tokens: admins maintain multiple `sk-` tokens for different clients; all tokens grant access to the whole gateway.
 - Channel key pools with priority / weight based routing; downstream switch on rate limit, quota exhaustion, or upstream error.
@@ -123,7 +125,27 @@ Upstream support is required for each endpoint; if a provider only offers chat-b
 
 All settings live in `config.yaml` at the repository root (mounted read‑only as `/app/config.yaml` in Docker; the binary reads it via `-config /app/config.yaml`, default `config.yaml`). Copy [`config.example.yaml`](config.example.yaml) to `config.yaml` and fill it in — the real file is git‑ignored because it holds secrets, and must be readable by the container user (uid 10001, e.g. `chmod 644 config.yaml`).
 
-Keys: `http_addr`, `db_path`, `admin_token`, `encrypt_seed`, `gateway_prefix`, `log_level`, `tz`, `proxy`, `trusted_proxies`, `session_ttl_hours`, `shutdown_grace`. `encrypt_seed` must stay unchanged once data exists, otherwise existing channel keys can no longer be decrypted. Apply changes with `make restart`. Circuit-breaker parameters can be tuned in the admin Settings.
+Keys: `http_addr`, `db_path`, `admin_token`, `encrypt_seed`, `gateway_prefix`, `log_level`, `tz`, `proxy`, `trusted_proxies`, `session_ttl_hours`, `session_secret`, `cookie_secure`, `admin_email`, `admin_password`, `smtp`, `shutdown_grace`. `encrypt_seed` must stay unchanged once data exists, otherwise existing channel keys can no longer be decrypted. Apply changes with `make restart`. Circuit-breaker parameters can be tuned in the admin Settings.
+
+Deployment environment overrides (optional): `LLMSTACK_DB_PATH`, `LLMSTACK_SESSION_SECRET`, `LLMSTACK_SESSION_TTL_HOURS`,
+`LLMSTACK_COOKIE_SECURE`, `LLMSTACK_ADMIN_EMAIL`, `LLMSTACK_ADMIN_PASSWORD`.
+
+### Authentication API
+
+- `POST /api/auth/send-code` `{"email"}` -> `200` sends a 6-digit verification code (10 min TTL, 60s resend cooldown); requires `smtp` config; duplicate email `409`.
+- `POST /api/auth/register` `{"email","password","code"}` -> `201 {"user":{"id","email"}}` + session cookie; invalid/expired code `400`; duplicate `409`.
+- `POST /api/auth/login` `{"email","password"}` -> `200 {"user":...}` + rotated session; failure `401 {"error":"invalid email or password"}`.
+- `POST /api/auth/logout` -> `204`, revokes session and clears cookie.
+- `GET /api/auth/me` -> `200 {"user":...}`; unauthenticated `401`.
+
+All business APIs under `/api/admin/*` require either a valid user session (data scoped to that user's resources)
+or the admin token/admin session. Cross-user resource access returns `404`. Settings management is admin-only.
+
+### Legacy data migration
+
+Set `admin_email` and `admin_password` (or the matching env vars) to bootstrap an admin account: startup creates the
+account (bcrypt hash only, never overwriting an existing password) and backfills rows with `user_id = 0` to it.
+Without them, legacy rows stay `user_id = 0` and are never visible to newly registered users.
 
 ## Docs
 

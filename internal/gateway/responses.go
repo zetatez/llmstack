@@ -62,8 +62,9 @@ func handleResponses(a *app.App, bus *logbus.Bus, pen *router.Penalizer) gin.Han
 
 		tokenAny, _ := c.Get(ctxTokenKey)
 		gwToken := tokenAny.(*models.GatewayToken)
-		rt := router.New(a, pen)
+		rt := routerFor(c, a, pen)
 		logEntry := &models.RequestLog{
+			UserID:       gwToken.UserID,
 			DisplayModel: rb.Model,
 			Stream:       boolToInt(rb.Stream),
 			CreatedAt:    models.Now(),

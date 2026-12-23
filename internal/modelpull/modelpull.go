@@ -86,7 +86,7 @@ func PullChannel(ctx context.Context, a *app.App, ch *models.Channel, opt Option
 	res := &Result{Models: names}
 
 	// 已有路由是"下游名字"的事实来源：即使原渠道已停用，名字仍应被复用。
-	idx, err := buildRouteIndex(a.DB)
+	idx, err := buildRouteIndex(a.DB, ch.UserID)
 	if err != nil {
 		return nil, err
 	}
@@ -114,7 +114,7 @@ func PullChannel(ctx context.Context, a *app.App, ch *models.Channel, opt Option
 				}
 			}
 		} else if _, err := store.CreateModelRoute(a.DB, &models.ModelRoute{
-			DisplayName: display, ChannelID: ch.ID, UpstreamModel: m.ID, UpstreamName: m.Name,
+			UserID: ch.UserID, DisplayName: display, ChannelID: ch.ID, UpstreamModel: m.ID, UpstreamName: m.Name,
 			Priority: opt.Priority, Weight: weight, Enabled: 1, Custom: 0, // 自动同步路由
 		}); err != nil {
 			return nil, err
@@ -154,8 +154,8 @@ type routeIndex struct {
 	routes map[string]map[int64]bool // display -> route ids
 }
 
-func buildRouteIndex(db *sql.DB) (*routeIndex, error) {
-	routes, err := store.ListModelRoutes(db)
+func buildRouteIndex(db *sql.DB, ownerID int64) (*routeIndex, error) {
+	routes, err := store.ListModelRoutesByUser(db, ownerID)
 	if err != nil {
 		return nil, err
 	}

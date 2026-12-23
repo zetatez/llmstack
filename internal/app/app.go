@@ -2,6 +2,7 @@
 package app
 
 import (
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
@@ -10,6 +11,7 @@ import (
 	"fmt"
 
 	"llmgate/internal/config"
+	"llmgate/internal/mailer"
 	"llmgate/internal/secret"
 	"llmgate/internal/store"
 )
@@ -19,6 +21,12 @@ type App struct {
 	Cfg    *config.Config
 	DB     *sql.DB
 	Secret *secret.Manager
+	// SessionSecret 是用户会话令牌的 HMAC 密钥（启动时确保存在）。
+	SessionSecret string
+	// AdminUserID 是 bootstrap/遗留数据归属的管理员用户 id（0 表示未配置管理员）。
+	AdminUserID int64
+	// Mailer 发送注册邮箱验证码（SMTP 未配置时为 disabledMailer）。
+	Mailer mailer.Mailer
 
 	// tokenCache 缓存网关令牌鉴权结果，避免每个转发请求都查库。
 	tokenCache gatewayTokenCache
@@ -32,7 +40,27 @@ type App struct {
 //
 // 同时初始化 API Key 加密器（种子来自配置文件 encrypt_seed 或自动生成）。
 func New(cfg *config.Config, db *sql.DB) (*App, error) {
-	a := &App{Cfg: cfg, DB: db}
+	a := &App{Cfg: cfg, DB: db, Mailer: mailer.New(cfg.SMTP)}
+
+	sessionSecret := cfg.SessionSecret
+	if sessionSecret == "" {
+		v, serr := a.GetSetting("session_secret")
+		if serr != nil {
+			return nil, fmt.Errorf("read session_secret: %w", serr)
+		}
+		sessionSecret = v
+	}
+	if sessionSecret == "" {
+		gen, gerr := GenSecret(32)
+		if gerr != nil {
+			return nil, gerr
+		}
+		sessionSecret = gen
+		if err := a.SetSetting("session_secret", sessionSecret); err != nil {
+			return nil, fmt.Errorf("persist session_secret: %w", err)
+		}
+	}
+	a.SessionSecret = sessionSecret
 
 	hash, err := a.GetSetting("admin_token_hash")
 	if err != nil {
@@ -89,6 +117,11 @@ func New(cfg *config.Config, db *sql.DB) (*App, error) {
 	}
 	a.Secret = mgr
 	a.backfillChannelKeySecretsLog()
+	adminID, berr := a.bootstrapAdminAndLegacy()
+	if berr != nil {
+		return nil, fmt.Errorf("bootstrap admin/legacy data: %w", berr)
+	}
+	a.AdminUserID = adminID
 	return a, nil
 }
 
@@ -109,6 +142,13 @@ func encryptSeedNotice(seed string) string {
 }
 
 // HashToken 以 sha256 哈希令牌用于存储与比对。
+func HmacToken(secret, token string) string {
+	m := hmac.New(sha256.New, []byte(secret))
+	m.Write([]byte(token))
+	return hex.EncodeToString(m.Sum(nil))
+}
+
+// HashToken 以 sha256 哈希令牌用于存储与比对。
 func HashToken(token string) string {
 	sum := sha256.Sum256([]byte(token))
 	return hex.EncodeToString(sum[:])
@@ -117,6 +157,11 @@ func HashToken(token string) string {
 // VerifyToken 常量时间比对令牌哈希。
 func (a *App) VerifyToken(token string, hash string) bool {
 	return subtleCompare(HashToken(token), hash)
+}
+
+// HashSession 使用会话密钥计算用户会话令牌哈希（库内只存哈希）。
+func (a *App) HashSession(sess string) string {
+	return HmacToken(a.SessionSecret, sess)
 }
 
 func subtleCompare(a, b string) bool {

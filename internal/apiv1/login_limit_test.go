@@ -106,7 +106,6 @@ func TestAdminLoginRateLimited(t *testing.T) {
 	}
 }
 
-
 func TestSecureCookieBehindProxy(t *testing.T) {
 	a := newApp(t)
 	r := newRouter(a, nil)

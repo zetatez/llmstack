@@ -126,6 +126,8 @@ type Router struct {
 	db     *sql.DB
 	secret *secret.Manager
 	pen    *Penalizer
+	// ownerID 是调用方令牌的归属用户 id（0 = 管理员/遗留范围）。
+	ownerID int64
 }
 
 // penaltyState 单个渠道的熔断信息。
@@ -608,6 +610,13 @@ func New(a *app.App, pen *Penalizer) *Router {
 	return &Router{a: a, db: a.DB, secret: a.Secret, pen: pen}
 }
 
+// NewForOwner 创建按用户归属隔离的 Router：候选路由、渠道与 Key 仅限该用户（0 = 管理员/遗留）。
+func NewForOwner(a *app.App, pen *Penalizer, ownerID int64) *Router {
+	r := New(a, pen)
+	r.ownerID = ownerID
+	return r
+}
+
 // recordChannelFail 记录一次渠道失败：达连续失败阈值才真正冷却（内存 + DB 持久化）。
 // 返回是否真正进入冷却。未达阈值时不拉黑渠道，仅计入滑动窗口；本次请求仍已被 excludedCh
 // 排除做故障转移，避免一两次偶发失败就把正常渠道误判拉黑。
@@ -637,7 +646,8 @@ func (r *Router) recoverChannel(ch *models.Channel) {
 // 注意：不在此处排除冷却渠道——冷却/拒权由 pickByPriority 在"最后手段"阶段决定，
 // 以免模型的所有候选渠道都在冷却时误报"无可用渠道"。
 func (r *Router) Candidates(ctx context.Context, displayModel string) ([]Candidate, error) {
-	if v, ok := r.cacheGet(app.CacheKeyCandidatePrefix + displayModel); ok {
+	cacheKey := app.CacheKeyCandidatePrefix + strconv.FormatInt(r.ownerID, 10) + ":" + displayModel
+	if v, ok := r.cacheGet(cacheKey); ok {
 		if out, ok := v.([]Candidate); ok {
 			return out, nil
 		}
@@ -648,7 +658,8 @@ func (r *Router) Candidates(ctx context.Context, displayModel string) ([]Candida
 		FROM model_routes mr
 		JOIN channels ch ON ch.id = mr.channel_id
 		WHERE mr.display_name = ? AND mr.enabled = 1 AND ch.enabled = 1
-		ORDER BY mr.priority ASC, ch.priority ASC, mr.id ASC`, displayModel)
+			AND mr.user_id = ? AND ch.user_id = ?
+		ORDER BY mr.priority ASC, ch.priority ASC, mr.id ASC`, displayModel, r.ownerID, r.ownerID)
 	if err != nil {
 		return nil, err
 	}
@@ -671,7 +682,7 @@ func (r *Router) Candidates(ctx context.Context, displayModel string) ([]Candida
 		return nil, err
 	}
 	// 短 TTL 缓存：管理端配置改动会主动失效，TTL 只作为兜底（例如后台自动同步路由）。
-	r.cacheSet(app.CacheKeyCandidatePrefix+displayModel, out, routeCacheTTL)
+	r.cacheSet(cacheKey, out, routeCacheTTL)
 	return out, nil
 }
 
@@ -747,7 +758,7 @@ func (r *Router) cacheSet(key string, value any, ttl time.Duration) {
 //
 // 冷却只是"优先级提示"，不是硬门禁；本次请求已失败的 Key 仍会被排除。
 func (r *Router) pickKey(channelID int64, displayModel string, failedKeys map[int64]bool) (*models.ChannelKey, string, error) {
-	keysKey := app.CacheKeyChannelKeysPrefix + strconv.FormatInt(channelID, 10)
+	keysKey := app.CacheKeyChannelKeysPrefix + strconv.FormatInt(r.ownerID, 10) + ":" + strconv.FormatInt(channelID, 10)
 	var keys []*models.ChannelKey
 	hit := false
 	if v, ok := r.cacheGet(keysKey); ok {
@@ -757,7 +768,7 @@ func (r *Router) pickKey(channelID int64, displayModel string, failedKeys map[in
 	}
 	if !hit {
 		var err error
-		keys, err = store.ListChannelKeys(r.db, channelID)
+		keys, err = store.ListChannelKeysByUser(r.db, channelID, r.ownerID)
 		if err != nil {
 			return nil, "", err
 		}

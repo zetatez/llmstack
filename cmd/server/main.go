@@ -69,6 +69,9 @@ func main() {
 	if err := store.CleanupExpiredSessions(db); err != nil {
 		log.Printf("warn: cleanup expired sessions: %v", err)
 	}
+	if err := store.CleanupExpiredUserSessions(db); err != nil {
+		log.Printf("warn: cleanup expired user sessions: %v", err)
+	}
 
 	a, err := app.New(cfg, db)
 	if err != nil {
@@ -98,6 +101,9 @@ func main() {
 			if err := store.CleanupExpiredSessions(db); err != nil {
 				log.Printf("warn: cleanup sessions: %v", err)
 			}
+			if err := store.CleanupExpiredUserSessions(db); err != nil {
+				log.Printf("warn: cleanup user sessions: %v", err)
+			}
 		}
 	}()
 
@@ -126,8 +132,9 @@ func main() {
 		c.JSON(200, gin.H{"status": "ok"})
 	})
 
-	apiv1.Register(r.Group("/api/admin"), a, modelPuller.SyncNow, pen)
+	apiv1.RegisterAuth(r.Group("/api/auth"), a)
 	r.GET("/api/session", apiv1.SessionProbe(a))
+	apiv1.Register(r.Group("/api/admin"), a, modelPuller.SyncNow, pen)
 	gateway.Register(r.Group(cfg.GatewayPrefix+"v1"), a, logBus, pen, gatewayRateLimiter(a))
 
 	// 生产构建（-tags embedweb）时托管前端静态资源；本地开发返回 nil 不影响运行

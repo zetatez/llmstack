@@ -8,7 +8,7 @@ import (
 	"llmgate/internal/models"
 )
 
-const routeCols = `id, display_name, channel_id, upstream_model, upstream_name, priority, weight, enabled, custom, created_at, updated_at`
+const routeCols = `id, user_id, display_name, channel_id, upstream_model, upstream_name, priority, weight, enabled, custom, created_at, updated_at`
 
 // ListModelRoutes 返回全部模型路由。
 func ListModelRoutes(db *sql.DB) ([]*models.ModelRoute, error) {
@@ -20,12 +20,68 @@ func ListModelRoutes(db *sql.DB) ([]*models.ModelRoute, error) {
 	var out []*models.ModelRoute
 	for rows.Next() {
 		r := &models.ModelRoute{}
-		if err := rows.Scan(&r.ID, &r.DisplayName, &r.ChannelID, &r.UpstreamModel, &r.UpstreamName, &r.Priority, &r.Weight, &r.Enabled, &r.Custom, &r.CreatedAt, &r.UpdatedAt); err != nil {
+		if err := rows.Scan(&r.ID, &r.UserID, &r.DisplayName, &r.ChannelID, &r.UpstreamModel, &r.UpstreamName, &r.Priority, &r.Weight, &r.Enabled, &r.Custom, &r.CreatedAt, &r.UpdatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, r)
 	}
 	return out, rows.Err()
+}
+
+// ListModelRoutesByUser 只返回归属指定用户的模型路由。
+func ListModelRoutesByUser(db *sql.DB, userID int64) ([]*models.ModelRoute, error) {
+	rows, err := db.Query(`SELECT `+routeCols+` FROM model_routes WHERE user_id=? ORDER BY display_name ASC, priority ASC, id ASC`, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*models.ModelRoute
+	for rows.Next() {
+		r := &models.ModelRoute{}
+		if err := rows.Scan(&r.ID, &r.UserID, &r.DisplayName, &r.ChannelID, &r.UpstreamModel, &r.UpstreamName, &r.Priority, &r.Weight, &r.Enabled, &r.Custom, &r.CreatedAt, &r.UpdatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// GetModelRouteForUser 按 id 获取路由并校验归属（不存在或跨用户返回 nil）。
+func GetModelRouteForUser(db *sql.DB, id, userID int64) (*models.ModelRoute, error) {
+	row := db.QueryRow(`SELECT `+routeCols+` FROM model_routes WHERE id=? AND user_id=?`, id, userID)
+	r := &models.ModelRoute{}
+	err := row.Scan(&r.ID, &r.UserID, &r.DisplayName, &r.ChannelID, &r.UpstreamModel, &r.UpstreamName, &r.Priority, &r.Weight, &r.Enabled, &r.Custom, &r.CreatedAt, &r.UpdatedAt)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	return r, err
+}
+
+// UpdateModelRouteForUser 带归属校验更新路由。
+func UpdateModelRouteForUser(db *sql.DB, r *models.ModelRoute) error {
+	res, err := db.Exec(`
+		UPDATE model_routes SET display_name=?, channel_id=?, upstream_model=?, upstream_name=?, priority=?, weight=?, enabled=?, custom=?, updated_at=? WHERE id=? AND user_id=?`,
+		r.DisplayName, r.ChannelID, r.UpstreamModel, r.UpstreamName, r.Priority, r.Weight, r.Enabled, r.Custom,
+		models.Now(), r.ID, r.UserID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return fmt.Errorf("%w: route %d not found", ErrNotFound, r.ID)
+	}
+	return nil
+}
+
+// DeleteModelRouteForUser 带归属校验删除路由。
+func DeleteModelRouteForUser(db *sql.DB, id, userID int64) error {
+	res, err := db.Exec(`DELETE FROM model_routes WHERE id=? AND user_id=?`, id, userID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return fmt.Errorf("%w: DeleteModelRoute(id=%d)", ErrNotFound, id)
+	}
+	return nil
 }
 
 // ListRoutesForModel 返回某对外模型名的全部可用路由（es. 用于网关选择）。
@@ -38,7 +94,7 @@ func ListRoutesForModel(db *sql.DB, displayName string) ([]*models.ModelRoute, e
 	var out []*models.ModelRoute
 	for rows.Next() {
 		r := &models.ModelRoute{}
-		if err := rows.Scan(&r.ID, &r.DisplayName, &r.ChannelID, &r.UpstreamModel, &r.UpstreamName, &r.Priority, &r.Weight, &r.Enabled, &r.Custom, &r.CreatedAt, &r.UpdatedAt); err != nil {
+		if err := rows.Scan(&r.ID, &r.UserID, &r.DisplayName, &r.ChannelID, &r.UpstreamModel, &r.UpstreamName, &r.Priority, &r.Weight, &r.Enabled, &r.Custom, &r.CreatedAt, &r.UpdatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, r)
@@ -49,9 +105,9 @@ func ListRoutesForModel(db *sql.DB, displayName string) ([]*models.ModelRoute, e
 // CreateModelRoute 插入路由。
 func CreateModelRoute(db *sql.DB, r *models.ModelRoute) (int64, error) {
 	res, err := db.Exec(`
-		INSERT INTO model_routes (display_name, channel_id, upstream_model, upstream_name, priority, weight, enabled, custom, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		r.DisplayName, r.ChannelID, r.UpstreamModel, r.UpstreamName, r.Priority, r.Weight, r.Enabled, r.Custom,
+		INSERT INTO model_routes (user_id, display_name, channel_id, upstream_model, upstream_name, priority, weight, enabled, custom, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		r.UserID, r.DisplayName, r.ChannelID, r.UpstreamModel, r.UpstreamName, r.Priority, r.Weight, r.Enabled, r.Custom,
 		models.Now(), models.Now())
 	if err != nil {
 		return 0, err
@@ -90,7 +146,7 @@ func DeleteModelRoute(db *sql.DB, id int64) error {
 func GetModelRoute(db *sql.DB, id int64) (*models.ModelRoute, error) {
 	row := db.QueryRow(`SELECT `+routeCols+` FROM model_routes WHERE id=?`, id)
 	r := &models.ModelRoute{}
-	err := row.Scan(&r.ID, &r.DisplayName, &r.ChannelID, &r.UpstreamModel, &r.UpstreamName, &r.Priority, &r.Weight, &r.Enabled, &r.Custom, &r.CreatedAt, &r.UpdatedAt)
+	err := row.Scan(&r.ID, &r.UserID, &r.DisplayName, &r.ChannelID, &r.UpstreamModel, &r.UpstreamName, &r.Priority, &r.Weight, &r.Enabled, &r.Custom, &r.CreatedAt, &r.UpdatedAt)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}

@@ -69,16 +69,28 @@ func TestMigrateBackfillsGatewayTokenFromLegacyUser(t *testing.T) {
 	if h != "legacyhash" || enc != "legacyenc" {
 		t.Fatalf("token after migration = %q/%q, want legacyhash/legacyenc", h, enc)
 	}
-	tok, err := GetGatewayTokenByHash(db, "legacyhash")
-	if err != nil || tok == nil || tok.Name != "old" {
-		t.Fatalf("resolve migrated token: token=%+v err=%v", tok, err)
-	}
 	var usersTable int
 	if err := db.QueryRow(`SELECT COUNT(1) FROM sqlite_master WHERE type='table' AND name='users'`).Scan(&usersTable); err != nil {
 		t.Fatal(err)
 	}
 	if usersTable != 0 {
 		t.Fatal("users table should be dropped after 024")
+	}
+
+	for _, name := range names {
+		if _, err := db.Exec(`INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (?, 0)`, versionOf(name)); err != nil {
+			t.Fatalf("record migration %s: %v", name, err)
+		}
+	}
+	if _, err := db.Exec(`INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (24, 0)`); err != nil {
+		t.Fatalf("record migration 024: %v", err)
+	}
+	if err := Migrate(db); err != nil {
+		t.Fatalf("upgrade to latest schema: %v", err)
+	}
+	tok, err := GetGatewayTokenByHash(db, "legacyhash")
+	if err != nil || tok == nil || tok.Name != "old" {
+		t.Fatalf("resolve migrated token: token=%+v err=%v", tok, err)
 	}
 }
 
