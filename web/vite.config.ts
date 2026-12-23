@@ -21,11 +21,11 @@ export default defineConfig({
     }),
   ],
   server: {
-    port: 3210,
+    port: 5173,
     // 开发期把管理端/网关请求代理到后端
     proxy: {
-      '/api': { target: 'http://localhost:8080', changeOrigin: true },
-      '/v1': { target: 'http://localhost:8080', changeOrigin: true },
+      '/api': { target: 'http://localhost:9876', changeOrigin: true },
+      '/v1': { target: 'http://localhost:9876', changeOrigin: true },
     },
   },
   test: {

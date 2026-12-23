@@ -1,5 +1,5 @@
 # llmgate 运行配置（真实密钥，请勿提交；模板见 config.example.yaml）
-http_addr: ":3210"
+http_addr: ":9876"
 db_path: "/data/llmgate.db"
 admin_token: "AAaa00__"
 encrypt_seed: "2f40b4db0e5f45f0b1c4cf361b3a48d4a8a2736fbdd16b6f966279f64ad93083"

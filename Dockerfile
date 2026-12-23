@@ -32,9 +32,9 @@ WORKDIR /app
 COPY --from=gobuild /out/llmgate /app/llmgate
 COPY docker-entrypoint.sh /docker-entrypoint.sh
 RUN chmod 755 /docker-entrypoint.sh /app/llmgate
-EXPOSE 3210
+EXPOSE 9876
 VOLUME ["/data"]
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-  CMD wget -qO- http://127.0.0.1:3210/healthz >/dev/null || exit 1
+  CMD wget -qO- http://127.0.0.1:9876/healthz >/dev/null || exit 1
 ENTRYPOINT ["/docker-entrypoint.sh"]
 CMD ["-config", "/app/config.yaml"]

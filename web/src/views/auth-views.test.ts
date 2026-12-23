@@ -62,6 +62,20 @@ describe('LoginView', () => {
     expect(wrapper.text()).toContain('at least 8')
   })
 
+  it('allows signing in with the default admin identifier', async () => {
+    authMocks.login.mockResolvedValue({ id: 1, email: 'admin' })
+    const router = await makeRouter('/login')
+    const wrapper = mount(LoginView, { global: { plugins: [router] } })
+
+    await setInput(wrapper, 0, 'admin')
+    await setInput(wrapper, 1, 'AAaa00__')
+    await wrapper.find('form').trigger('submit')
+    await flushPromises()
+
+    expect(authMocks.login).toHaveBeenCalledWith({ email: 'admin', password: 'AAaa00__' })
+    expect(router.currentRoute.value.path).toBe('/dashboard')
+  })
+
   it('shows credential error on 401 and does not navigate', async () => {
     authMocks.login.mockRejectedValue({ response: { status: 401 } })
     const router = await makeRouter('/login')

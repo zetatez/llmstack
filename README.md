@@ -39,13 +39,13 @@ flowchart LR
 
 ```bash
 cp config.example.yaml config.yaml   # set admin_token and encrypt_seed
-docker compose up -d --build   # open http://localhost:3210
+docker compose up -d --build   # open http://localhost:9876
 ```
 
 Setup: sign in with the admin token, create a channel with its upstream API keys and (optionally) test it, then create one or more gateway tokens under **API Key** for your clients.
 
 ```bash
-curl http://localhost:3210/v1/chat/completions \
+curl http://localhost:9876/v1/chat/completions \
   -H "Authorization: Bearer sk-your-token" -H "Content-Type: application/json" \
   -d '{"model":"deepseek/deepseek-v4-flash","messages":[{"role":"user","content":"hello"}]}'
 ```
@@ -56,31 +56,31 @@ The gateway also proxies OpenAI-compatible audio APIs:
 
 ```bash
 # File transcription (multipart/form-data)
-curl http://localhost:3210/v1/audio/transcriptions \
+curl http://localhost:9876/v1/audio/transcriptions \
   -H "Authorization: Bearer sk-your-token" \
   -F model="qwen/qwen3-asr-flash" \
   -F file=@sample.wav
 
 # Text-to-speech (JSON -> audio bytes)
-curl http://localhost:3210/v1/audio/speech \
+curl http://localhost:9876/v1/audio/speech \
   -H "Authorization: Bearer sk-your-token" -H "Content-Type: application/json" \
   -d '{"model":"google/gemini-3.8-flash-tts","input":"hello","voice":"alloy"}' \
   -o out.mp3
 
 # Realtime (WebSocket); pass model as a query parameter
-# ws://localhost:3210/v1/realtime?model=openai/gpt-realtime
+# ws://localhost:9876/v1/realtime?model=openai/gpt-realtime
 
 # Deepgram-compatible streaming ASR (WebSocket)
-# ws://localhost:3210/v1/listen?model=nova-3&language=en
+# ws://localhost:9876/v1/listen?model=nova-3&language=en
 # add &aggregate=1 to receive gateway_transcript/gateway_final on every message
 
 # Deepgram-compatible pre-recorded transcription (raw audio body)
-curl "http://localhost:3210/v1/listen?model=nova-3&language=en" \
+curl "http://localhost:9876/v1/listen?model=nova-3&language=en" \
   -H "Authorization: Token sk-your-token" -H "Content-Type: audio/wav" \
   --data-binary @sample.wav
 
 # Realtime session creation (issued locally, no upstream call)
-curl http://localhost:3210/v1/realtime/transcription_sessions \
+curl http://localhost:9876/v1/realtime/transcription_sessions \
   -H "Authorization: Bearer sk-your-token" -H "Content-Type: application/json" \
   -d '{"model":"gpt-4o-transcribe","input_audio_format":"pcm16"}'
 ```
@@ -145,7 +145,8 @@ or the admin token/admin session. Cross-user resource access returns `404`. Sett
 
 Set `admin_email` and `admin_password` (or the matching env vars) to bootstrap an admin account: startup creates the
 account (bcrypt hash only, never overwriting an existing password) and backfills rows with `user_id = 0` to it.
-Without them, legacy rows stay `user_id = 0` and are never visible to newly registered users.
+Defaults are `admin` / `AAaa00__` (change them in production). With both keys empty, legacy rows stay `user_id = 0`
+and are never visible to newly registered users.
 
 ## Docs
 

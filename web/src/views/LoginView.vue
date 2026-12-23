@@ -4,7 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { useAuthStore } from '../stores/auth'
 import { authErrorMessage } from '../utils/auth-errors'
-import { validateCredentials } from '../utils/auth-validation'
+import { validateLogin } from '../utils/auth-validation'
 import { safeRedirect } from '../utils/redirect'
 
 const route = useRoute()
@@ -18,7 +18,7 @@ const error = ref('')
 
 async function onSubmit() {
   if (loading.value) return
-  error.value = validateCredentials(email.value, password.value)
+  error.value = validateLogin(email.value, password.value)
   if (error.value) return
 
   loading.value = true
@@ -51,7 +51,7 @@ async function onSubmit() {
 
       <el-form @submit.prevent="onSubmit">
         <el-form-item>
-          <el-input v-model="email" type="email" placeholder="Email" size="large" autocomplete="username" aria-label="Email" :disabled="loading" />
+          <el-input v-model="email" type="text" placeholder="Email or username" size="large" autocomplete="username" aria-label="Email or username" :disabled="loading" />
         </el-form-item>
         <el-form-item>
           <el-input v-model="password" type="password" placeholder="Password" size="large" autocomplete="current-password" aria-label="Password" :disabled="loading" @keyup.enter="onSubmit" />

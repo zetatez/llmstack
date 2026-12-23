@@ -16,9 +16,9 @@ import (
 // DefaultPath 是未传 -config 时使用的默认配置文件路径。
 const DefaultPath = "config.yaml"
 
-// 默认值（与旧环境变量默认值保持一致；http_addr 默认 :8080）。
+// 默认值（与旧环境变量默认值保持一致；http_addr 默认 :9876）。
 const (
-	DefaultHTTPAddr        = ":8080"
+	DefaultHTTPAddr        = ":9876"
 	DefaultDBPath          = "./data/llmgate.db"
 	DefaultGatewayPrefix   = "/"
 	DefaultLogLevel        = "release"
@@ -26,6 +26,9 @@ const (
 	DefaultSessionTTLHours = 720
 	DefaultShutdownGrace   = 280
 	DefaultSessionSecret   = ""
+	// 默认管理员登录标识与初始密码（首次启动创建管理员并归属遗留数据；生产环境请修改）。
+	DefaultAdminEmail    = "admin"
+	DefaultAdminPassword = "AAaa00__"
 )
 
 // SMTPConfig 是邮箱验证码发信配置。Host/From 留空时禁用邮件发送。
@@ -49,7 +52,7 @@ func (s SMTPConfig) TLSEnabled() bool {
 
 // Config 是 llmgate 的全局配置，字段与 config.yaml 键一一对应。
 type Config struct {
-	// HTTPAddr 监听地址，默认 ":8080"
+	// HTTPAddr 监听地址，默认 ":9876"
 	HTTPAddr string `yaml:"http_addr"`
 	// DBPath SQLite 数据库文件路径
 	DBPath string `yaml:"db_path"`
@@ -93,6 +96,8 @@ func Default() *Config {
 		SessionTTLHours: DefaultSessionTTLHours,
 		ShutdownGrace:   DefaultShutdownGrace,
 		SessionSecret:   DefaultSessionSecret,
+		AdminEmail:      DefaultAdminEmail,
+		AdminPassword:   DefaultAdminPassword,
 	}
 }
 

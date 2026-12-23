@@ -233,7 +233,7 @@ llmgate/
 services:
   llmgate:
     build: .
-    network_mode: host          # 直接监听 config.yaml 的 http_addr（默认 :3210）
+    network_mode: host          # 直接监听 config.yaml 的 http_addr（默认 :9876）
     volumes:
       - ./config.yaml:/app/config.yaml:ro
       - ./data:/data

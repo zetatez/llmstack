@@ -55,8 +55,8 @@ func TestLoadDefaultsWhenOmitted(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load: %v", err)
 	}
-	if cfg.HTTPAddr != ":8080" {
-		t.Errorf("HTTPAddr = %q, want :8080", cfg.HTTPAddr)
+	if cfg.HTTPAddr != ":9876" {
+		t.Errorf("HTTPAddr = %q, want :9876", cfg.HTTPAddr)
 	}
 	if cfg.DBPath != "./data/llmgate.db" {
 		t.Errorf("DBPath = %q, want default", cfg.DBPath)
@@ -78,6 +78,9 @@ func TestLoadDefaultsWhenOmitted(t *testing.T) {
 	}
 	if cfg.ShutdownGrace != 280 {
 		t.Errorf("ShutdownGrace default = %d, want 280", cfg.ShutdownGrace)
+	}
+	if cfg.AdminEmail != "admin" || cfg.AdminPassword != "AAaa00__" {
+		t.Errorf("Admin defaults = %q/%q, want admin/AAaa00__", cfg.AdminEmail, cfg.AdminPassword)
 	}
 }
 

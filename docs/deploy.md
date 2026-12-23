@@ -36,17 +36,17 @@ make docker          # = docker compose up -d --build
 
 ### 第 4 步：验证
 ```bash
-curl http://<服务器IP>:3210/healthz        # → {"status":"ok"}
-curl -o /dev/null -w '%{http_code}\n' http://<服务器IP>:3210/   # → 200（管理后台）
+curl http://<服务器IP>:9876/healthz        # → {"status":"ok"}
+curl -o /dev/null -w '%{http_code}\n' http://<服务器IP>:9876/   # → 200（管理后台）
 ```
 
 ### 第 5 步：初始化使用
-1. 浏览器打开 `http://<服务器IP>:3210`，用 `config.yaml` 中的 `admin_token` 登录管理后台
+1. 浏览器打开 `http://<服务器IP>:9876`，用 `config.yaml` 中的 `admin_token` 登录管理后台
 2. **Channels**：新建上游渠道（Base URL + 适配器），在渠道下录入上游 API Key
 3. **Model Routes**：把对外模型名绑定渠道（也可点 **Sync All Routes** 自动拉取）
 4. **API Key**：创建 `sk-` 网关令牌（可建多个供不同客户端使用，支持过期与轮换）
 5. 在任意 OpenAI 兼容客户端中配置：
-   - **Base URL**: `http://<服务器IP>:3210/v1`
+   - **Base URL**: `http://<服务器IP>:9876/v1`
    - **API Key**: 在 **API Key** 页面创建的 `sk-xxx`
 
 > 单用户模式：没有用户账号与用户门户；所有渠道、Key、路由与令牌均为全局，由管理员统一维护。
@@ -55,7 +55,7 @@ curl -o /dev/null -w '%{http_code}\n' http://<服务器IP>:3210/   # → 200（�
 
 - 用户通过 `POST /api/auth/send-code` 获取邮箱 6 位验证码，`POST /api/auth/register` 携带邮箱+验证码+密码完成注册，再以 `POST /api/auth/login` 登录；`POST /api/auth/logout` 与 `GET /api/auth/me` 管理会话。密码用 bcrypt 哈希保存，验证码与会话令牌均只存哈希（验证码 10 分钟有效，最多尝试 5 次），Cookie 为 httpOnly + SameSite=Lax，HTTPS 下带 Secure。
 - 发送验证码需在 `config.yaml` 配置 `smtp.host`、`smtp.port`、`smtp.username`、`smtp.password`、`smtp.from`、`smtp.tls`（465 端口为隐式 TLS，其余默认 STARTTLS；未配置时发送接口返回 503）。
-- 配置 `admin_email` + `admin_password`（或环境变量 `LLMSTACK_ADMIN_EMAIL` / `LLMSTACK_ADMIN_PASSWORD`）后，首次启动会创建管理员账户（密码只存哈希）并将旧单用户数据（渠道、Key、路由、网关令牌、日志）归属回填给该管理员；管理员已存在时不会覆盖其密码。未配置时旧数据保持 `user_id=0`，仅管理员令牌可见，新注册用户无法访问。
+- 配置 `admin_email` + `admin_password`（默认 `admin` / `AAaa00__`，也可用环境变量 `LLMSTACK_ADMIN_EMAIL` / `LLMSTACK_ADMIN_PASSWORD`）后，首次启动会创建管理员账户（密码只存哈希）并将旧单用户数据（渠道、Key、路由、网关令牌、日志）归属回填给该管理员；管理员已存在时不会覆盖其密码。默认值为 `admin` / `AAaa00__`（生产环境请修改）；两项都留空时旧数据保持 `user_id=0`，仅管理员令牌可见，新注册用户无法访问。
 - 可选环境变量：`LLMSTACK_DB_PATH`、`LLMSTACK_SESSION_SECRET`（会话令牌 HMAC 密钥）、`LLMSTACK_SESSION_TTL_HOURS`（会话有效期，默认 720）、`LLMSTACK_COOKIE_SECURE`（true/false）。
 
 ## 二、常用运维
@@ -82,7 +82,7 @@ make down && cp data/llmgate.db ~/llmgate-backup-$(date +%F).db && make up
 
 ## 三、可选：Nginx 反向代理 + HTTPS
 
-不想直接暴露 3210 端口时，用 Nginx + Let's Encrypt 挂 HTTPS：
+不想直接暴露 9876 端口时，用 Nginx + Let's Encrypt 挂 HTTPS：
 
 ```nginx
 server {
@@ -94,7 +94,7 @@ server {
     client_max_body_size 16m;
 
     location / {
-        proxy_pass http://127.0.0.1:3210;
+        proxy_pass http://127.0.0.1:9876;
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
@@ -111,7 +111,7 @@ server {
 > 会话 Cookie 的 `Secure` 已识别 `X-Forwarded-Proto: https`。留空时默认不信任 `X-Forwarded-For`。
 
 ### 防火墙
-只需放行你实际对外服务的端口（默认映射 `TCP 3210`，或用 Nginx 时只放行 80/443）。
+只需放行你实际对外服务的端口（默认映射 `TCP 9876`，或用 Nginx 时只放行 80/443）。
 
 ## 四、备选：裸二进制 + systemd（不依赖 Docker）
 
@@ -139,7 +139,7 @@ WorkingDirectory=/opt/llmgate
 WantedBy=multi-user.target
 ```
 
-`/opt/llmgate/config.yaml` 参考 `config.example.yaml` 编写（`db_path` 可设为 `/opt/llmgate/data/llmgate.db`，`http_addr` 设为 `:3210`），文件须对运行用户 `llmgate` 可读。
+`/opt/llmgate/config.yaml` 参考 `config.example.yaml` 编写（`db_path` 可设为 `/opt/llmgate/data/llmgate.db`，`http_addr` 设为 `:9876`），文件须对运行用户 `llmgate` 可读。
 
 ```bash
 sudo systemctl daemon-reload && sudo systemctl enable --now llmgate

@@ -17,6 +17,13 @@ export function validateCredentials(email: string, password: string): string {
   return ''
 }
 
+/** 登录标识不要求邮箱格式（管理员默认标识为 admin）。 */
+export function validateLogin(identifier: string, password: string): string {
+  if (!identifier.trim()) return 'Enter your email or username.'
+  if (!isValidPassword(password)) return `Password must be at least ${MIN_PASSWORD_LENGTH} characters.`
+  return ''
+}
+
 /** 注册时的验证码校验（6 位数字）。 */
 export function validateRegisterCode(code: string): string {
   if (!/^\d{6}$/.test(code.trim())) return 'Enter the 6-digit verification code sent to your email.'

@@ -2,8 +2,8 @@
 # 真实配置 config.yaml 含密钥，已在 .gitignore / .dockerignore 中排除，请勿提交。
 # 所有键均为必填项（留空则使用下面的默认值）；未知键会被拒绝启动。
 
-# HTTP 监听地址。默认 ":3210"（vite 开发代理也指向 :3210）。
-http_addr: ":3210"
+# HTTP 监听地址。默认 ":9876"（vite 开发代理也指向 :9876）。
+http_addr: ":9876"
 
 # SQLite 数据库路径。Docker 内固定为 /data/llmgate.db（挂载 ./data:/data）。
 db_path: ./data/llmgate.db
@@ -41,9 +41,10 @@ session_secret: ""
 cookie_secure: false
 
 # 管理员 bootstrap（遗留单用户数据迁移）。两者同时配置时创建/确保管理员并把旧数据归属给它；
-# 管理员已存在时不会覆盖其密码哈希。也可用环境变量 LLMSTACK_ADMIN_EMAIL / LLMSTACK_ADMIN_PASSWORD。
-admin_email: ""
-admin_password: ""
+# 管理员已存在时不会覆盖其密码哈希。登录标识不要求是邮箱（默认 admin），生产环境请修改默认密码。
+# 也支持环境变量 LLMSTACK_ADMIN_EMAIL / LLMSTACK_ADMIN_PASSWORD；两项都留空可禁用管理员 bootstrap。
+admin_email: "admin"
+admin_password: "AAaa00__"
 
 # 优雅停机等待秒数，默认 280。容器 stop_grace_period 应大于该值。
 shutdown_grace: 280

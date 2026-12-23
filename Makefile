@@ -10,7 +10,7 @@ help: ## 显示可用目标
 dev-backend: ## 本地开发：启动后端（无前端嵌入，读 ./config.yaml）
 	go run ./cmd/server
 
-dev-web: ## 本地开发：启动前端（vite，代理 /api 与 /v1 到 :8080）
+dev-web: ## 本地开发：启动前端（vite，代理 /api 与 /v1 到 :9876）
 	cd web && npm run dev
 
 build-web: ## 构建前端产物到 internal/web/dist（供 go:embed）

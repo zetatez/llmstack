@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { validateCredentials } from './auth-validation'
+import { validateCredentials, validateLogin } from './auth-validation'
 
 describe('validateCredentials', () => {
   it('accepts valid email and 8+ char password', () => {
@@ -12,5 +12,17 @@ describe('validateCredentials', () => {
 
   it('rejects short password', () => {
     expect(validateCredentials('user@example.com', '1234567')).toMatch(/8/)
+  })
+})
+
+describe('validateLogin', () => {
+  it('accepts the default admin identifier', () => {
+    expect(validateLogin('admin', 'AAaa00__')).toBe('')
+  })
+
+  it('accepts email identifiers and rejects empty/short input', () => {
+    expect(validateLogin('user@example.com', 'password123')).toBe('')
+    expect(validateLogin('   ', 'password123')).toMatch(/email or username/i)
+    expect(validateLogin('admin', '1234567')).toMatch(/8/)
   })
 })
