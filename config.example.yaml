@@ -1,0 +1,13 @@
+# llmstack configuration (copy to config.yaml; omitted keys use defaults)
+
+http_addr: ":9876"
+db_path: ./data/llmstack.db
+admin_token: change-me
+encrypt_seed: change-me
+# Strongly recommended: set a unique admin email + strong password before first start.
+# Leave both empty to disable bootstrap admin creation.
+admin_email: ""
+admin_password: ""
+smtp:
+  host: ""
+  from: "LLMSTACK <noreply@example.com>"

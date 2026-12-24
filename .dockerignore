@@ -1,0 +1,19 @@
+# Local dependencies and build artifacts (generated in-container by npm ci / npm run build)
+web/node_modules
+web/dist
+internal/web/dist
+bin
+
+# Runtime data and real secrets (compose mounts config.yaml read-only; do not bake into the image)
+data
+config.yaml
+*.db
+*.db-shm
+*.db-wal
+.env
+
+# Version control and IDE files
+.git
+.gitignore
+.idea
+.vscode
