@@ -273,7 +273,7 @@ onMounted(async () => {
           <el-table-column label="Created" width="132">
             <template #default="{ row }">{{ fmtDateTime(row.created_at) }}</template>
           </el-table-column>
-          <el-table-column label="Actions" width="188" fixed="right">
+          <el-table-column label="Actions" width="240" fixed="right" class-name="actions-col">
             <template #default="{ row }">
               <el-button link type="primary" size="small" @click="copyToken(row)">
                 {{ copied === `token:${row.id}` ? 'Copied' : 'Copy' }}
@@ -327,6 +327,9 @@ onMounted(async () => {
 </template>
 
 <style scoped>
+.tokens-table :deep(.actions-col .cell) {
+  white-space: nowrap;
+}
 .tokens-view {
   display: flex;
   flex-direction: column;
