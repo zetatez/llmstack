@@ -1,6 +1,6 @@
 #!/bin/sh
-# 校验只读挂载的 config.yaml 可读后，降权运行服务。
-# 配置路径由命令行传入（Dockerfile CMD: -config /app/config.yaml），不读环境变量。
+# Verify the read-only mounted config.yaml is readable, then drop privileges to run the server.
+# The config path comes from the command line (Dockerfile CMD: -config /app/config.yaml), not env vars.
 set -eu
 
 CONFIG="/app/config.yaml"

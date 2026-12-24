@@ -1,20 +1,21 @@
 <script setup lang="ts">
-import { onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { invitesApi, usersApi, type AdminInvite, type AdminUser } from '../api'
+import { invitesApi, usersApi, type AdminUser, type RegistrationInvite } from '../api'
 import { fmtDateTime } from '../utils/format'
-import { Plus, Refresh, CopyDocument } from '@element-plus/icons-vue'
+import { Refresh, RefreshRight, CopyDocument } from '@element-plus/icons-vue'
 
 const list = ref<AdminUser[]>([])
 const loading = ref(false)
 const busyId = ref<number | null>(null)
 
-const invites = ref<AdminInvite[]>([])
+const invite = ref<RegistrationInvite | null>(null)
 const invitesLoading = ref(false)
-const creatingInvite = ref(false)
-const inviteBusyId = ref<number | null>(null)
-const createdInvite = ref<{ code: string; link: string } | null>(null)
-const inviteForm = reactive({ note: '', max_uses: 1, expires_days: 7 })
+const refreshingInvite = ref(false)
+
+const inviteLink = computed(() =>
+  invite.value ? `${window.location.origin}/register?invite=${encodeURIComponent(invite.value.code)}` : ''
+)
 
 async function load() {
   loading.value = true
@@ -30,98 +31,59 @@ async function load() {
 async function loadInvites() {
   invitesLoading.value = true
   try {
-    invites.value = await invitesApi.list()
+    invite.value = await invitesApi.current()
   } catch (e: any) {
-    ElMessage.error(e?.response?.data?.error || 'Failed to load invites')
+    ElMessage.error(e?.response?.data?.error || 'Failed to load invite code')
   } finally {
     invitesLoading.value = false
   }
 }
 
-function inviteStatus(v: AdminInvite): 'revoked' | 'exhausted' | 'expired' | 'active' {
-  if (v.revoked) return 'revoked'
-  if (v.used_count >= v.max_uses) return 'exhausted'
-  if (v.expires_at > 0 && v.expires_at <= Math.floor(Date.now() / 1000)) return 'expired'
-  return 'active'
-}
-
-function inviteStatusLabel(v: AdminInvite): string {
-  switch (inviteStatus(v)) {
-    case 'revoked': return 'Revoked'
-    case 'exhausted': return 'Used up'
-    case 'expired': return 'Expired'
-    default: return 'Active'
-  }
-}
-
-function inviteStatusType(v: AdminInvite): 'success' | 'info' | 'warning' | 'danger' {
-  switch (inviteStatus(v)) {
-    case 'revoked': return 'danger'
-    case 'exhausted': return 'info'
-    case 'expired': return 'warning'
-    default: return 'success'
-  }
-}
-
-async function createInvite() {
-  if (creatingInvite.value) return
-  const maxUses = Number(inviteForm.max_uses)
-  if (!Number.isInteger(maxUses) || maxUses < 1 || maxUses > 1000) {
-    ElMessage.error('Max uses must be an integer between 1 and 1000')
-    return
-  }
-  const days = Number(inviteForm.expires_days)
-  if (!Number.isFinite(days) || days < 0 || days > 3650) {
-    ElMessage.error('Expiry must be between 0 and 3650 days (0 = never)')
-    return
-  }
-  creatingInvite.value = true
-  try {
-    const res = await invitesApi.create({
-      note: inviteForm.note.trim(),
-      max_uses: maxUses,
-      expires_in_hours: Math.round(days * 24),
-    })
-    createdInvite.value = {
-      code: res.code,
-      link: `${window.location.origin}/register?invite=${encodeURIComponent(res.code)}`,
-    }
-    inviteForm.note = ''
-    ElMessage.success('Invite code created')
-    await loadInvites()
-  } catch (e: any) {
-    ElMessage.error(e?.response?.data?.error || 'Failed to create invite')
-  } finally {
-    creatingInvite.value = false
-  }
-}
-
-async function copyText(text: string, label: string) {
+async function copyInvite() {
+  if (!invite.value) return
+  const text = `Invite code: ${invite.value.code}\nLink: ${inviteLink.value}`
   try {
     await navigator.clipboard.writeText(text)
-    ElMessage.success(`${label} copied`)
+    ElMessage.success('Invite code and link copied')
   } catch {
     ElMessage.error('Copy failed; please select and copy manually')
   }
 }
 
-async function revokeInvite(v: AdminInvite) {
+async function refreshInvite() {
+  if (refreshingInvite.value) return
   try {
-    await ElMessageBox.confirm('Revoke this invite code? It can no longer be used to register.', 'Revoke invite', { type: 'warning' })
+    await ElMessageBox.confirm(
+      'Refresh the invite code? The current code will stop working immediately.',
+      'Refresh invite code',
+      { type: 'warning' },
+    )
   } catch { return }
-  inviteBusyId.value = v.id
+  refreshingInvite.value = true
   try {
-    await invitesApi.revoke(v.id)
-    ElMessage.success('Invite revoked')
-    await loadInvites()
+    invite.value = await invitesApi.refresh()
+    ElMessage.success('Invite code refreshed')
   } catch (e: any) {
-    ElMessage.error(e?.response?.data?.error || 'Failed to revoke invite')
+    ElMessage.error(e?.response?.data?.error || 'Failed to refresh invite code')
   } finally {
-    inviteBusyId.value = null
+    refreshingInvite.value = false
   }
 }
 
+function userStatusLabel(status: number): string {
+  if (status === 2) return 'Pending'
+  if (status === 1) return 'Enabled'
+  return 'Disabled'
+}
+
+function userStatusType(status: number): 'success' | 'warning' | 'danger' {
+  if (status === 2) return 'warning'
+  if (status === 1) return 'success'
+  return 'danger'
+}
+
 async function toggleStatus(u: AdminUser) {
+  const approving = u.status === 2
   const next = u.status === 1 ? 0 : 1
   if (next === 0) {
     try {
@@ -131,7 +93,7 @@ async function toggleStatus(u: AdminUser) {
   busyId.value = u.id
   try {
     await usersApi.setStatus(u.id, next)
-    ElMessage.success(next === 1 ? 'User enabled' : 'User disabled')
+    ElMessage.success(approving ? 'User approved' : next === 1 ? 'User enabled' : 'User disabled')
     await load()
   } catch (e: any) {
     ElMessage.error(e?.response?.data?.error || 'Operation failed')
@@ -207,6 +169,32 @@ onMounted(refreshAll)
       </div>
     </div>
 
+    <el-card shadow="never" class="panel-card invites-card compact-invite-card">
+      <div v-loading="invitesLoading" class="invite-bar">
+        <template v-if="invite">
+          <span class="invite-title">Invite code</span>
+          <code class="invite-value">{{ invite.code }}</code>
+          <code class="invite-value link" :title="inviteLink">{{ inviteLink }}</code>
+          <span class="invite-meta">Expires {{ fmtDateTime(invite.expires_at) }}</span>
+          <span class="invite-actions">
+            <el-button size="small" @click="copyInvite">
+              <el-icon :size="13"><CopyDocument /></el-icon>&nbsp;Copy
+            </el-button>
+            <el-button
+              size="small"
+              type="warning"
+              plain
+              :loading="refreshingInvite"
+              @click="refreshInvite"
+            >
+              <el-icon :size="13"><RefreshRight /></el-icon>&nbsp;Refresh
+            </el-button>
+          </span>
+        </template>
+        <span v-else class="dim">No invite code available.</span>
+      </div>
+    </el-card>
+
     <el-card shadow="never" class="panel-card members-card">
       <div class="panel-head">
         <div class="panel-title-wrap">
@@ -225,8 +213,8 @@ onMounted(refreshAll)
           class="dense-table"
           empty-text="No users yet"
         >
-          <el-table-column prop="id" label="ID" width="56" />
-          <el-table-column label="Email" min-width="200" show-overflow-tooltip>
+          <el-table-column prop="id" label="ID" width="48" />
+          <el-table-column label="Email" min-width="190" show-overflow-tooltip>
             <template #default="{ row }">
               <div class="user-cell">
                 <span class="user-avatar">{{ (row.email || 'U').charAt(0).toUpperCase() }}</span>
@@ -234,19 +222,19 @@ onMounted(refreshAll)
               </div>
             </template>
           </el-table-column>
-          <el-table-column label="Role" width="86">
+          <el-table-column label="Role" width="76">
             <template #default="{ row }">
               <el-tag size="small" :type="row.role === 'admin' ? 'warning' : 'info'" effect="plain">{{ row.role }}</el-tag>
             </template>
           </el-table-column>
-          <el-table-column label="Status" width="90">
+          <el-table-column label="Status" width="88">
             <template #default="{ row }">
-              <el-tag size="small" :type="row.status === 1 ? 'success' : 'danger'">
-                {{ row.status === 1 ? 'Enabled' : 'Disabled' }}
+              <el-tag size="small" :type="userStatusType(row.status)">
+                {{ userStatusLabel(row.status) }}
               </el-tag>
             </template>
           </el-table-column>
-          <el-table-column label="Resources (Ch / Keys / Routes / API)" min-width="220">
+          <el-table-column label="Resources (Ch / Keys / Routes / API)" min-width="200">
             <template #default="{ row }">
               <span class="resource-counts">
                 <span>{{ row.channel_count }}</span>
@@ -256,17 +244,17 @@ onMounted(refreshAll)
               </span>
             </template>
           </el-table-column>
-          <el-table-column prop="request_count" label="Requests" width="86" align="right" />
+          <el-table-column prop="request_count" label="Requests" width="80" align="right" />
           <el-table-column label="Created" width="130">
             <template #default="{ row }">{{ fmtDateTime(row.created_at) }}</template>
           </el-table-column>
           <el-table-column label="Last login" width="130">
             <template #default="{ row }">{{ fmtDateTime(row.last_login_at) }}</template>
           </el-table-column>
-          <el-table-column label="Actions" width="224" fixed="right">
+          <el-table-column label="Actions" width="290" fixed="right" class-name="actions-col">
             <template #default="{ row }">
               <el-button link :type="row.status === 1 ? 'warning' : 'success'" size="small" :loading="busyId === row.id" @click="toggleStatus(row)">
-                {{ row.status === 1 ? 'Disable' : 'Enable' }}
+                {{ row.status === 2 ? 'Approve' : row.status === 1 ? 'Disable' : 'Enable' }}
               </el-button>
               <el-button link type="primary" size="small" :disabled="busyId === row.id" @click="resetPassword(row)">Reset password</el-button>
               <el-button link type="danger" size="small" :disabled="busyId === row.id || row.role === 'admin'" @click="removeUser(row)">Delete</el-button>
@@ -276,103 +264,6 @@ onMounted(refreshAll)
       </div>
     </el-card>
 
-    <el-card shadow="never" class="panel-card invites-card">
-      <div class="panel-head">
-        <div class="panel-title-wrap">
-          <span class="section-title">Invite codes</span>
-          <span class="section-sub">Only people with a valid invite code can sign up while invite-only registration is enabled.</span>
-        </div>
-        <el-tag size="small" effect="plain" round>{{ invites.length }} code(s)</el-tag>
-      </div>
-
-      <div class="panel-body">
-        <div class="soft-panel invite-panel">
-          <el-form class="invite-form" inline @submit.prevent="createInvite">
-            <el-form-item label="Note">
-              <el-input v-model="inviteForm.note" placeholder="Who is this for?" maxlength="200" clearable style="width: 190px" />
-            </el-form-item>
-            <el-form-item label="Max uses">
-              <el-input-number v-model="inviteForm.max_uses" :min="1" :max="1000" :step="1" style="width: 110px" />
-            </el-form-item>
-            <el-form-item label="Expires (days, 0 = never)">
-              <el-input-number v-model="inviteForm.expires_days" :min="0" :max="3650" :step="1" style="width: 110px" />
-            </el-form-item>
-            <el-form-item class="invite-submit">
-              <el-button type="primary" :loading="creatingInvite" native-type="submit">
-                <el-icon :size="14"><Plus /></el-icon>
-                <span>Create invite</span>
-              </el-button>
-            </el-form-item>
-          </el-form>
-
-          <el-alert v-if="createdInvite" class="created" type="success" :closable="false" show-icon>
-            <template #title>New invite code (shown once; copy it now)</template>
-            <div class="created-row">
-              <code class="code">{{ createdInvite.code }}</code>
-              <el-button size="small" @click="copyText(createdInvite.code, 'Invite code')">
-                <el-icon :size="13"><CopyDocument /></el-icon>&nbsp;Copy code
-              </el-button>
-            </div>
-            <div class="created-row">
-              <code class="link">{{ createdInvite.link }}</code>
-              <el-button size="small" @click="copyText(createdInvite.link, 'Invite link')">
-                <el-icon :size="13"><CopyDocument /></el-icon>&nbsp;Copy link
-              </el-button>
-            </div>
-          </el-alert>
-        </div>
-
-        <div class="invite-table-wrap">
-          <el-table
-            v-loading="invitesLoading"
-            :data="invites"
-            size="small"
-            row-key="id"
-            max-height="360"
-            class="dense-table"
-            empty-text="No invite codes yet"
-          >
-            <el-table-column prop="id" label="ID" width="56" />
-            <el-table-column prop="note" label="Note" min-width="160" show-overflow-tooltip>
-              <template #default="{ row }">
-                <span :class="{ dim: !row.note }">{{ row.note || '—' }}</span>
-              </template>
-            </el-table-column>
-            <el-table-column label="Status" width="96">
-              <template #default="{ row }">
-                <el-tag size="small" :type="inviteStatusType(row)">{{ inviteStatusLabel(row) }}</el-tag>
-              </template>
-            </el-table-column>
-            <el-table-column label="Uses" width="82">
-              <template #default="{ row }">{{ row.used_count }} / {{ row.max_uses }}</template>
-            </el-table-column>
-            <el-table-column label="Expires" width="136">
-              <template #default="{ row }">{{ row.expires_at ? fmtDateTime(row.expires_at) : 'Never' }}</template>
-            </el-table-column>
-            <el-table-column label="Created" width="136">
-              <template #default="{ row }">{{ fmtDateTime(row.created_at) }}</template>
-            </el-table-column>
-            <el-table-column label="Last used" width="136">
-              <template #default="{ row }">
-                <span :class="{ dim: !row.last_used_at }">{{ fmtDateTime(row.last_used_at, 'Never') }}</span>
-              </template>
-            </el-table-column>
-            <el-table-column label="Actions" width="88" fixed="right">
-              <template #default="{ row }">
-                <el-button
-                  link
-                  type="danger"
-                  size="small"
-                  :disabled="row.revoked === 1"
-                  :loading="inviteBusyId === row.id"
-                  @click="revokeInvite(row)"
-                >Revoke</el-button>
-              </template>
-            </el-table-column>
-          </el-table>
-        </div>
-      </div>
-    </el-card>
   </div>
 </template>
 
@@ -390,8 +281,10 @@ onMounted(refreshAll)
 .panel-card :deep(.el-card__body) {
   padding: 0;
 }
-.members-card .table-wrap,
-.invite-table-wrap {
+:deep(.actions-col .cell) {
+  white-space: nowrap;
+}
+.members-card .table-wrap {
   margin: 0 12px 10px;
   border: 1px solid var(--ll-border);
   border-radius: 10px;
@@ -403,45 +296,50 @@ onMounted(refreshAll)
   gap: 10px;
   padding: 0 12px 12px;
 }
-.invite-panel {
-  padding: 8px 10px 10px;
+.compact-invite-card :deep(.el-card__body) {
+  padding: 0;
 }
-.invite-form {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 4px 10px;
-  margin-bottom: 0;
-}
-.invite-form :deep(.el-form-item) {
-  margin-bottom: 4px;
-  margin-right: 0;
-}
-.invite-form :deep(.el-form-item__label) {
-  font-size: 11px;
-  color: var(--ll-muted);
-}
-.invite-submit {
-  margin-left: auto;
-}
-.created {
-  margin-top: 6px;
-}
-.created-row {
+.invite-bar {
   display: flex;
   align-items: center;
   gap: 8px;
-  margin-top: 6px;
+  min-height: 44px;
+  padding: 6px 12px;
   flex-wrap: wrap;
 }
-.created-row .code,
-.created-row .link {
+.invite-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ll-ink);
+  white-space: nowrap;
+}
+.invite-value {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 11px;
-  word-break: break-all;
+  font-size: 11.5px;
+  white-space: nowrap;
   background: rgba(0, 0, 0, .05);
   border-radius: 6px;
   padding: 3px 7px;
+}
+.invite-value.link {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 11px;
+  color: var(--ll-muted);
+}
+.invite-meta {
+  font-size: 10.5px;
+  color: var(--ll-muted);
+  white-space: nowrap;
+}
+.invite-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+  flex-shrink: 0;
 }
 .user-cell {
   display: flex;
@@ -486,10 +384,5 @@ onMounted(refreshAll)
 }
 .dim {
   color: var(--ll-subtle);
-}
-@media (max-width: 900px) {
-  .invite-submit {
-    margin-left: 0;
-  }
 }
 </style>

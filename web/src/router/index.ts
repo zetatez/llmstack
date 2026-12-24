@@ -16,6 +16,12 @@ export const routes: RouteRecordRaw[] = [
       meta: { guestOnly: true },
     },
     {
+      path: '/pending',
+      name: 'pending',
+      component: () => import('../views/PendingView.vue'),
+      meta: { requiresAuth: true, pendingAllowed: true },
+    },
+    {
       path: '/',
       component: () => import('../layouts/AdminLayout.vue'),
       redirect: '/dashboard',
@@ -42,11 +48,20 @@ export function createAuthGuard(): NavigationGuard {
     const requiresAuth = to.matched.some((r) => r.meta.requiresAuth)
     const guestOnly = to.matched.some((r) => r.meta.guestOnly)
 
+    const pendingAllowed = to.matched.some((r) => r.meta.pendingAllowed)
+
     if (guestOnly && auth.isAuthenticated) {
-      return { name: 'dashboard' }
+      return { name: auth.isApproved ? 'dashboard' : 'pending' }
     }
     if (requiresAuth && !auth.isAuthenticated) {
       return { name: 'login', query: { redirect: to.fullPath } }
+    }
+    // 新注册用户需等待管理员审批后才能进入工作区。
+    if (auth.isAuthenticated && !auth.isApproved && !pendingAllowed) {
+      return { name: 'pending' }
+    }
+    if (auth.isAuthenticated && auth.isApproved && to.name === 'pending') {
+      return { name: 'dashboard' }
     }
     const adminOnly = to.matched.some((r) => r.meta.adminOnly)
     if (adminOnly && !auth.isAdmin) {

@@ -34,9 +34,10 @@ const (
 const dummyPasswordHash = "$2a$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy"
 
 type userView struct {
-	ID    int64  `json:"id"`
-	Email string `json:"email"`
-	Role  string `json:"role"`
+	ID     int64  `json:"id"`
+	Email  string `json:"email"`
+	Role   string `json:"role"`
+	Status int    `json:"status"`
 }
 
 // userViewFor 构造对外用户视图；bootstrap 管理员账号返回 role=admin。
@@ -45,7 +46,7 @@ func userViewFor(a *app.App, u *models.User) userView {
 	if a.AdminUserID > 0 && u.ID == a.AdminUserID {
 		role = "admin"
 	}
-	return userView{ID: u.ID, Email: u.Email, Role: role}
+	return userView{ID: u.ID, Email: u.Email, Role: role, Status: u.Status}
 }
 
 // RegisterAuth 挂载邮箱注册/登录 API（/api/auth）。
@@ -91,18 +92,26 @@ func isAdmin(c *gin.Context, a *app.App) bool {
 	return a.AdminUserID > 0 && u.ID == a.AdminUserID
 }
 
-// tryUserSession 校验用户会话 Cookie；无有效会话返回 nil。
-func tryUserSession(a *app.App, c *gin.Context) *models.User {
+// lookupUserSession 校验用户会话 Cookie 并返回用户（不过滤状态）。
+func lookupUserSession(a *app.App, c *gin.Context) (*models.User, error) {
 	sess, _ := c.Cookie(userSessionCookie)
 	if sess == "" {
-		return nil
+		return nil, nil
 	}
 	uid, err := store.UserSessionUserID(a.DB, a.HashSession(sess))
-	if err != nil || uid == 0 {
-		return nil
+	if err != nil {
+		return nil, err
 	}
-	u, err := store.GetUser(a.DB, uid)
-	if err != nil || u == nil || u.Status != 1 {
+	if uid == 0 {
+		return nil, nil
+	}
+	return store.GetUser(a.DB, uid)
+}
+
+// tryUserSession 校验用户会话 Cookie，仅返回可正常使用的用户；无有效会话返回 nil。
+func tryUserSession(a *app.App, c *gin.Context) *models.User {
+	u, err := lookupUserSession(a, c)
+	if err != nil || u == nil || u.Status != models.UserStatusActive {
 		return nil
 	}
 	return u
@@ -130,8 +139,12 @@ func RequireUser(a *app.App) gin.HandlerFunc {
 			c.AbortWithStatusJSON(http.StatusInternalServerError, gin.H{"error": "internal error"})
 			return
 		}
-		if u == nil || u.Status != 1 {
+		if u == nil || u.Status == models.UserStatusDisabled {
 			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "unauthorized"})
+			return
+		}
+		if u.Status != models.UserStatusActive {
+			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "account pending administrator approval"})
 			return
 		}
 		c.Set(ctxUserKey, u)
@@ -188,7 +201,7 @@ func sendRegisterCodeHandler(a *app.App) gin.HandlerFunc {
 			c.JSON(http.StatusForbidden, gin.H{"error": "registration is disabled"})
 			return
 		}
-		if _, status, msg := validateRegistrationInvite(a, b.InviteCode); status != 0 {
+		if status, msg := validateRegistrationInvite(a, b.InviteCode); status != 0 {
 			c.JSON(status, gin.H{"error": msg})
 			return
 		}
@@ -275,8 +288,7 @@ func registerHandler(a *app.App) gin.HandlerFunc {
 			c.JSON(http.StatusForbidden, gin.H{"error": "registration is disabled"})
 			return
 		}
-		invite, status, msg := validateRegistrationInvite(a, b.InviteCode)
-		if status != 0 {
+		if status, msg := validateRegistrationInvite(a, b.InviteCode); status != 0 {
 			c.JSON(status, gin.H{"error": msg})
 			return
 		}
@@ -324,19 +336,10 @@ func registerHandler(a *app.App) gin.HandlerFunc {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "internal error"})
 			return
 		}
-		u := &models.User{Email: email, PasswordHash: hash, Status: 1, CreatedAt: models.Now()}
+		u := &models.User{Email: email, PasswordHash: hash, Status: models.UserStatusPending, CreatedAt: models.Now()}
 		expires := models.Now() + sessionTTL
-		var regErr error
-		if invite != nil {
-			_, regErr = store.RegisterUserWithInvite(a.DB, u, a.HashSession(token), expires, invite.ID)
-		} else {
-			_, regErr = store.RegisterUser(a.DB, u, a.HashSession(token), expires)
-		}
+		_, regErr := store.RegisterUser(a.DB, u, a.HashSession(token), expires)
 		if regErr != nil {
-			if errors.Is(regErr, store.ErrInviteUnavailable) {
-				c.JSON(http.StatusForbidden, gin.H{"error": "invalid or expired invite code"})
-				return
-			}
 			if errors.Is(regErr, store.ErrEmailExists) {
 				c.JSON(http.StatusConflict, gin.H{"error": "email already registered"})
 				return
@@ -377,7 +380,7 @@ func userLoginHandler(a *app.App) gin.HandlerFunc {
 			c.JSON(http.StatusUnauthorized, gin.H{"error": "invalid email or password"})
 			return
 		}
-		if u.Status != 1 || !auth.CheckPassword(u.PasswordHash, b.Password) {
+		if u.Status == models.UserStatusDisabled || !auth.CheckPassword(u.PasswordHash, b.Password) {
 			authLimiter.fail(key)
 			c.JSON(http.StatusUnauthorized, gin.H{"error": "invalid email or password"})
 			return
@@ -410,26 +413,12 @@ func authLogoutHandler(a *app.App) gin.HandlerFunc {
 
 func authMeHandler(a *app.App) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		sess, _ := c.Cookie(userSessionCookie)
-		if sess == "" {
-			c.JSON(http.StatusUnauthorized, gin.H{"error": "unauthorized"})
-			return
-		}
-		uid, err := store.UserSessionUserID(a.DB, a.HashSession(sess))
+		u, err := lookupUserSession(a, c)
 		if err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "internal error"})
 			return
 		}
-		if uid == 0 {
-			c.JSON(http.StatusUnauthorized, gin.H{"error": "unauthorized"})
-			return
-		}
-		u, err := store.GetUser(a.DB, uid)
-		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": "internal error"})
-			return
-		}
-		if u == nil || u.Status != 1 {
+		if u == nil || u.Status == models.UserStatusDisabled {
 			c.JSON(http.StatusUnauthorized, gin.H{"error": "unauthorized"})
 			return
 		}

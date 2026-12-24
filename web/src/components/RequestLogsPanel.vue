@@ -192,11 +192,11 @@ onMounted(async () => {
       :empty-text="compact ? 'No requests yet' : undefined"
       class="log-table"
     >
-      <el-table-column label="Time" width="165" class-name="nowrap">
+      <el-table-column label="Time" width="146" class-name="nowrap">
         <template #default="{ row }">{{ fmtTime(row.created_at) }}</template>
       </el-table-column>
-      <el-table-column prop="display_model" label="Model" width="200" show-overflow-tooltip />
-      <el-table-column label="Channel" width="120" show-overflow-tooltip>
+      <el-table-column prop="display_model" label="Model" min-width="160" show-overflow-tooltip />
+      <el-table-column label="Channel" width="110" show-overflow-tooltip>
         <template #default="{ row }">{{ row.channel_name || `#${row.channel_id}` }}</template>
       </el-table-column>
       <el-table-column label="Upstream" min-width="160" show-overflow-tooltip>
@@ -204,16 +204,16 @@ onMounted(async () => {
           {{ row.channel_name ? `${row.channel_name}/${row.upstream_model}` : row.upstream_model || '—' }}
         </template>
       </el-table-column>
-      <el-table-column label="Tokens" width="90" class-name="nowrap" show-overflow-tooltip>
+      <el-table-column label="Tokens" width="84" class-name="nowrap" show-overflow-tooltip>
         <template #default="{ row }">{{ row.total_tokens }}</template>
       </el-table-column>
-      <el-table-column prop="latency_ms" label="Latency (ms)" width="100" class-name="nowrap" />
-      <el-table-column label="Status" width="90">
+      <el-table-column prop="latency_ms" label="Latency (ms)" width="96" class-name="nowrap" />
+      <el-table-column label="Status" width="84">
         <template #default="{ row }">
           <el-tag :type="row.status === 'success' ? 'success' : 'danger'" size="small">{{ row.status }}</el-tag>
         </template>
       </el-table-column>
-      <el-table-column prop="error_code" label="Error" min-width="180" show-overflow-tooltip>
+      <el-table-column prop="error_code" label="Error" min-width="160" show-overflow-tooltip>
         <template #default="{ row }">
           <span v-if="row.error_code" class="error-cell">{{ row.error_code }}</span>
           <span v-else class="dim">—</span>

@@ -219,7 +219,7 @@ var settingsCatalog = []settingDef{
 	{classification: "Rate limit", key: "rate_limit_concurrency", description: "Per-user max concurrent in-flight gateway requests (0 = disabled)", def: "0", mutable: true},
 	{classification: "Registration", key: "registration_enabled", description: "Allow public email signup (1 = enabled, 0 = disabled)", def: "1", mutable: true},
 	{classification: "Registration", key: "registration_email_domains", description: "Comma-separated allowed email domains for signup (empty = any; subdomains included)", def: "", mutable: true},
-	{classification: "Registration", key: "registration_invite_required", description: "Require a valid invite code to sign up (1 = enabled, 0 = disabled)", def: "1", mutable: true},
+	{classification: "Registration", key: "registration_invite_required", description: "Require the current invite code to sign up (1 = enabled, 0 = disabled); the code is reusable by multiple users, rotates every 3 days automatically and can be refreshed manually; new accounts still require admin approval", def: "1", mutable: true},
 }
 
 func getSettings(a *app.App) gin.HandlerFunc {

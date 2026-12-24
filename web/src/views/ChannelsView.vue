@@ -627,17 +627,17 @@ onMounted(async () => {
             class="keys-table"
             empty-text="No keys yet — add one or bulk import"
           >
-            <el-table-column label="Name" min-width="140" show-overflow-tooltip>
+            <el-table-column label="Name" min-width="128" show-overflow-tooltip>
               <template #default="{ row }">
                 <span class="key-name" :class="{ dim: !row.name }">{{ row.name || 'Unnamed key' }}</span>
               </template>
             </el-table-column>
-            <el-table-column label="Remark" min-width="140" show-overflow-tooltip>
+            <el-table-column label="Remark" min-width="128" show-overflow-tooltip>
               <template #default="{ row }">
                 <span :class="{ dim: !row.remark }">{{ row.remark || '—' }}</span>
               </template>
             </el-table-column>
-            <el-table-column label="Access key" width="190" show-overflow-tooltip>
+            <el-table-column label="Access key" width="172" show-overflow-tooltip>
               <template #default="{ row }">
                 <div class="token-cell">
                   <code :class="{ dim: !row.has_ak }">{{ displaySecret(row.ak_masked) }}</code>
@@ -647,7 +647,7 @@ onMounted(async () => {
                 </div>
               </template>
             </el-table-column>
-            <el-table-column label="Secret key" width="190" show-overflow-tooltip>
+            <el-table-column label="Secret key" width="172" show-overflow-tooltip>
               <template #default="{ row }">
                 <div class="token-cell">
                   <code :class="{ dim: !row.key_tail }">{{ displaySecret(row.sk_masked) }}</code>
@@ -657,7 +657,7 @@ onMounted(async () => {
                 </div>
               </template>
             </el-table-column>
-            <el-table-column label="Weight" width="100">
+            <el-table-column label="Weight" width="96">
               <template #default="{ row }">
                 <el-input-number
                   :model-value="row.weight"
@@ -669,10 +669,10 @@ onMounted(async () => {
                 />
               </template>
             </el-table-column>
-            <el-table-column prop="last_used_at" label="Last used" width="140" sortable>
+            <el-table-column prop="last_used_at" label="Last used" width="132" sortable>
               <template #default="{ row }">{{ fmtDateTime(row.last_used_at, 'Never') }}</template>
             </el-table-column>
-            <el-table-column label="Status" width="152" fixed="right">
+            <el-table-column label="Status" width="138" fixed="right">
               <template #default="{ row }">
                 <div class="status-cell">
                   <el-switch :model-value="row.enabled === 1" @change="toggleKey(row)" />
@@ -685,7 +685,7 @@ onMounted(async () => {
                 </div>
               </template>
             </el-table-column>
-            <el-table-column label="Actions" width="168" fixed="right">
+            <el-table-column label="Actions" width="150" fixed="right">
               <template #default="{ row }">
                 <el-button v-if="selected?.adapter !== 'deepgram'" link type="primary" size="small" @click="testKeyAction(row)">Test</el-button>
                 <el-button link type="primary" size="small" @click="openEditKey(row)">Edit</el-button>
@@ -741,7 +741,7 @@ onMounted(async () => {
             :row-class-name="({ row }: { row: Channel }) => (row.id === selected?.id ? 'active-row' : '')"
             empty-text="No channels found"
           >
-            <el-table-column label="Channel" min-width="150" show-overflow-tooltip>
+            <el-table-column label="Channel" min-width="140" show-overflow-tooltip>
               <template #default="{ row }">
                 <div class="channel-cell">
                   <span class="adapter-badge tiny" :class="row.adapter">{{ adapterTag(row.adapter) }}</span>
@@ -754,30 +754,30 @@ onMounted(async () => {
                 <code class="url-code">{{ row.base_url }}</code>
               </template>
             </el-table-column>
-            <el-table-column label="Protocol" width="90">
+            <el-table-column label="Protocol" width="78">
               <template #default="{ row }">{{ adapterShort(row.adapter) }}</template>
             </el-table-column>
-            <el-table-column prop="priority" label="Priority" width="62" />
-            <el-table-column prop="weight" label="Weight" width="60" />
-            <el-table-column prop="key_count" label="Keys" width="54">
+            <el-table-column prop="priority" label="Priority" width="58" />
+            <el-table-column prop="weight" label="Weight" width="56" />
+            <el-table-column prop="key_count" label="Keys" width="52">
               <template #default="{ row }">{{ row.key_count ?? 0 }}</template>
             </el-table-column>
-            <el-table-column prop="route_count" label="Routes" width="58">
+            <el-table-column prop="route_count" label="Routes" width="56">
               <template #default="{ row }">{{ row.route_count ?? 0 }}</template>
             </el-table-column>
-            <el-table-column label="Health" width="80">
+            <el-table-column label="Health" width="76">
               <template #default="{ row }">
                 <el-tag :type="row.health_state === 'cooldown' ? 'danger' : 'success'" size="small">
                   {{ row.health_state === 'cooldown' ? 'Cooling' : 'Healthy' }}
                 </el-tag>
               </template>
             </el-table-column>
-            <el-table-column label="Enabled" width="70">
+            <el-table-column label="Enabled" width="62">
               <template #default="{ row }">
                 <el-switch size="small" :model-value="row.enabled === 1" @click.stop @change="toggleChannel(row)" />
               </template>
             </el-table-column>
-            <el-table-column label="Actions" width="148" fixed="right">
+            <el-table-column label="Actions" width="144" fixed="right">
               <template #default="{ row }">
                 <el-button link type="primary" size="small" @click="focusChannel(row)">View</el-button>
                 <el-button v-if="row.adapter !== 'deepgram'" link type="primary" size="small" @click="testChannel(row)">Test</el-button>

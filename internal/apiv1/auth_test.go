@@ -61,21 +61,22 @@ func sessionCookie(t *testing.T, w *httptest.ResponseRecorder) *http.Cookie {
 
 func issueInviteCode(t *testing.T, r http.Handler) string {
 	t.Helper()
-	w := do(r, http.MethodPost, basePath+"/invites", `{}`, testAdminToken, "")
-	if w.Code != http.StatusCreated {
-		t.Fatalf("create invite = %d body=%s", w.Code, w.Body.String())
+	w := do(r, http.MethodGet, basePath+"/invites", "", testAdminToken, "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("get current invite = %d body=%s", w.Code, w.Body.String())
 	}
 	var out struct {
-		Code string `json:"code"`
+		Data registrationInviteView `json:"data"`
 	}
 	decodeBody(t, w, &out)
-	if out.Code == "" {
-		t.Fatalf("create invite response missing code: %s", w.Body.String())
+	if out.Data.Code == "" {
+		t.Fatalf("invite response missing code: %s", w.Body.String())
 	}
-	return out.Code
+	return out.Data.Code
 }
 
-func registerUser(t *testing.T, r http.Handler, m *captureMailer, email, password string) (*http.Cookie, int64) {
+// registerPending 完成公开自助注册并返回待审批会话与用户 id。
+func registerPending(t *testing.T, r http.Handler, m *captureMailer, email, password string) (*http.Cookie, int64) {
 	t.Helper()
 	normalized := strings.ToLower(strings.TrimSpace(email))
 	invite := issueInviteCode(t, r)
@@ -99,15 +100,82 @@ func registerUser(t *testing.T, r http.Handler, m *captureMailer, email, passwor
 	}
 	var out struct {
 		User struct {
-			ID    int64  `json:"id"`
-			Email string `json:"email"`
+			ID     int64  `json:"id"`
+			Email  string `json:"email"`
+			Status int    `json:"status"`
 		} `json:"user"`
 	}
 	decodeBody(t, w, &out)
 	if out.User.ID == 0 || out.User.Email == "" {
 		t.Fatalf("register response missing user: %s", w.Body.String())
 	}
+	if out.User.Status != models.UserStatusPending {
+		t.Fatalf("register status = %d, want pending (%d)", out.User.Status, models.UserStatusPending)
+	}
 	return ck, out.User.ID
+}
+
+// approveUser 由管理员审批通过新注册用户。
+func approveUser(t *testing.T, r http.Handler, id int64) {
+	t.Helper()
+	w := do(r, http.MethodPut, fmt.Sprintf("%s/users/%d", basePath, id), `{"status":1}`, testAdminToken, "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("approve user = %d body=%s", w.Code, w.Body.String())
+	}
+}
+
+// registerUser 注册并审批通过一个可正常使用的普通用户。
+func registerUser(t *testing.T, r http.Handler, m *captureMailer, email, password string) (*http.Cookie, int64) {
+	t.Helper()
+	ck, id := registerPending(t, r, m, email, password)
+	approveUser(t, r, id)
+	return ck, id
+}
+
+func TestPendingRegistrationRequiresAdminApproval(t *testing.T) {
+	a := newApp(t)
+	r, m := newAuthRouter(a)
+
+	// 使用邀请码注册后进入待审批状态。
+	ck, id := registerPending(t, r, m, "pending@example.com", "password123")
+
+	// 待审批账号可查看 /me 和登录，但不能使用任何业务 API。
+	if w := doCookie(r, http.MethodGet, "/api/auth/me", "", ck); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"status":2`) {
+		t.Fatalf("pending me = %d body=%s", w.Code, w.Body.String())
+	}
+	if w := doCookie(r, http.MethodGet, basePath+"/channels", "", ck); w.Code != http.StatusForbidden {
+		t.Fatalf("pending user channels = %d, want 403; body=%s", w.Code, w.Body.String())
+	}
+	wLogin := do(r, http.MethodPost, "/api/auth/login", `{"email":"pending@example.com","password":"password123"}`, "", "")
+	if wLogin.Code != http.StatusOK || !strings.Contains(wLogin.Body.String(), `"status":2`) {
+		t.Fatalf("pending login = %d body=%s", wLogin.Code, wLogin.Body.String())
+	}
+	ckLogin := sessionCookie(t, wLogin)
+	if ckLogin == nil {
+		t.Fatal("pending login must set session cookie")
+	}
+
+	// 管理员列表显示待审批状态；审批通过后原会话立即可用。
+	w := do(r, http.MethodGet, basePath+"/users", "", testAdminToken, "")
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"status":2`) {
+		t.Fatalf("admin list pending user = %d body=%s", w.Code, w.Body.String())
+	}
+	approveUser(t, r, id)
+	if w := doCookie(r, http.MethodGet, basePath+"/channels", "", ckLogin); w.Code != http.StatusOK {
+		t.Fatalf("approved user channels = %d, want 200; body=%s", w.Code, w.Body.String())
+	}
+
+	// 管理员拒绝（禁用）后待审批账号无法登录，也不能使用会话。
+	ck2, id2 := registerPending(t, r, m, "reject@example.com", "password123")
+	if w := do(r, http.MethodPut, fmt.Sprintf("%s/users/%d", basePath, id2), `{"status":0}`, testAdminToken, ""); w.Code != http.StatusOK {
+		t.Fatalf("reject pending user = %d body=%s", w.Code, w.Body.String())
+	}
+	if w := doCookie(r, http.MethodGet, "/api/auth/me", "", ck2); w.Code != http.StatusUnauthorized {
+		t.Fatalf("rejected pending me = %d, want 401", w.Code)
+	}
+	if w := do(r, http.MethodPost, "/api/auth/login", `{"email":"reject@example.com","password":"password123"}`, "", ""); w.Code != http.StatusUnauthorized {
+		t.Fatalf("rejected pending login = %d, want 401", w.Code)
+	}
 }
 
 func TestAuthRegisterValidationAndDuplicate(t *testing.T) {

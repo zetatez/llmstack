@@ -1,12 +1,12 @@
 # LLMSTACK
 
-A single-user (admin-only), OpenAI-compatible gateway that routes all traffic through a shared pool of upstream API keys. Go + SQLite, single container, embedded admin UI.
+LLMSTACK is a multi-user, OpenAI-compatible LLM gateway written in Go. It routes requests through shared pools of upstream API keys, supports failover and circuit breaking, and ships with an embedded admin console.
 
 ```mermaid
 flowchart LR
     CLI(["Client"])
 
-    subgraph GW["llmgate"]
+    subgraph GW["llmstack"]
         direction LR
         A(["auth"]) --> R(["routing"]) --> F(["failover"])
     end
@@ -25,24 +25,23 @@ flowchart LR
 
 ## Features
 
-- Multi-user: users register with an email verification code and sign in with email/password (bcrypt hash, server-side session cookie).
-  The admin can still sign in with the admin token; legacy single-user data is owned by the
-  bootstrap admin account (or kept inaccessible to newly registered users until an admin claims it).
-- Shared upstream key pool: admins record API keys per channel. A key may be a plain value (`sk-...`) or an `AK:SK` pair; the admin can copy the full key, the AK, or the SK separately from the key list.
-- Global gateway tokens: admins maintain multiple `sk-` tokens for different clients; all tokens grant access to the whole gateway.
-- Channel key pools with priority / weight based routing; downstream switch on rate limit, quota exhaustion, or upstream error.
-- Circuit breaker keyed to a consecutive-failure threshold (default 6 failures in 30s) with exponential backoff, cleared automatically after a successful probe.
-- API keys and gateway tokens stored AES-256-GCM encrypted; disabling a channel deactivates all of its keys and routes.
-- The admin UI covers channels, routes, gateway tokens, request logs, and settings. Request logs keep token usage per request for observability only (no billing).
+- **Multi-user workspaces**: every member has isolated channels, keys, model routes, API keys and request logs. Cross-user access returns `404`.
+- **Email signup with admin approval**: users register with an email verification code and password, then wait for an administrator to approve the account. Pending users can sign in but cannot use business APIs.
+- **Invite codes**: a global random invite code is required by default for registration. It can be reused by multiple users, rotates automatically every 3 days, and can be refreshed manually by an administrator. Invite enforcement can be disabled in Settings.
+- **Shared upstream key pools**: record channel keys as plain `sk-...` values or `AK:SK` pairs; keys can be copied by full value, AK or SK.
+- **Smart routing**: priority/weight routing with failover on rate limits, quota exhaustion and upstream errors.
+- **Circuit breaker**: keyed by consecutive failures, with exponential backoff and automatic recovery after a successful probe.
+- **Secure storage**: channel keys, API keys and gateway tokens are encrypted with AES-256-GCM; passwords use bcrypt and sessions are stored as HMAC hashes.
+- **Admin console**: manage channels, routes, API keys, request logs, users, invite codes and settings. Logs retain per-request token usage for observability only (no billing).
 
-## Deploy
+## Quick start
 
 ```bash
 cp config.example.yaml config.yaml   # set admin_token and encrypt_seed
-docker compose up -d --build   # open http://localhost:9876
+docker compose up -d --build         # open http://localhost:9876
 ```
 
-Setup: sign in with the admin token, create a channel with its upstream API keys and (optionally) test it, then create one or more gateway tokens under **API Key** for your clients.
+Then sign in to the console, create a channel with its upstream API keys, configure routes if needed, and create a gateway token under **API Keys** for your clients.
 
 ```bash
 curl http://localhost:9876/v1/chat/completions \
@@ -50,9 +49,11 @@ curl http://localhost:9876/v1/chat/completions \
   -d '{"model":"deepseek/deepseek-v4-flash","messages":[{"role":"user","content":"hello"}]}'
 ```
 
-### Audio endpoints
+Gateway tokens are accepted as either `Authorization: Bearer sk-...` or `Authorization: Token sk-...` (for Deepgram-style clients).
 
-The gateway also proxies OpenAI-compatible audio APIs:
+## Audio endpoints
+
+The gateway proxies OpenAI-compatible and Deepgram-compatible audio APIs.
 
 ```bash
 # File transcription (multipart/form-data)
@@ -85,73 +86,82 @@ curl http://localhost:9876/v1/realtime/transcription_sessions \
   -d '{"model":"gpt-4o-transcribe","input_audio_format":"pcm16"}'
 ```
 
-Gateway tokens are accepted with either `Authorization: Bearer sk-...` or
-`Authorization: Token sk-...` (the latter matches Deepgram-style clients).
+Notes:
 
-Transcription first forwards to the upstream `/v1/audio/transcriptions`; if the upstream
-does not expose that endpoint, it falls back to `/v1/chat/completions` with `input_audio`
-(works with chat-audio ASR models such as `qwen3-asr-flash`). That chat fallback is
-one-shot and cannot emit partials; use `/v1/realtime` (OpenAI-compatible) or `/v1/listen`
-(Deepgram-compatible) for streaming partial results.
-
-Deepgram channels use `Adapter: deepgram` in the channel dialog and authenticate upstream
-with `Authorization: Token <key>`. Deepgram has no `/v1/models`, so channel sync uses a
-built-in catalog (`nova-3`, `nova-2`, `enhanced`, ...) instead of calling upstream.
-
-Realtime session endpoints (`/v1/realtime/sessions` and
-`/v1/realtime/transcription_sessions`) are issued by the gateway itself: they return an
-`id`, `expires_at` (10 minutes) and `client_secret.value` (`ek_...`). Browsers can then
-connect to `/v1/realtime?api_key=ek_...` or `/v1/listen?api_key=ek_...` without custom
-headers. Session tokens are model-bound and are rejected on non-WebSocket requests.
-
-`/v1/listen?aggregate=1` keeps Deepgram's native partial/final messages untouched and adds
-`gateway_transcript` (accumulated text with word-level overlap dedup) plus `gateway_final`.
-Without `aggregate=1` the gateway is a pure pass-through.
-
-For TTS upstreams that return PCM inside JSON (qwen/grok style), the gateway unwraps and
-wraps PCM as WAV; pass `"response_format":"pcm"` to receive raw PCM instead.
-
-Request logs only record token usage per request for observability (no billing):
-
-- transcription: upstream `usage` tokens when returned, otherwise WAV duration × 1000 tokens/s;
-- Deepgram pre-recorded: upstream `metadata.duration`, otherwise WAV header duration × 1000 tokens/s;
-- speech: upstream usage tokens when returned, otherwise input characters ÷ 4;
-- realtime / Deepgram streaming: connection seconds × 1000 tokens/s.
-
-Upstream support is required for each endpoint; if a provider only offers chat-based audio
-(e.g. `qwen3-asr-flash` via `input_audio`), use `/v1/chat/completions` instead.
+- Transcription first forwards to the upstream `/v1/audio/transcriptions`; if unavailable, it falls back to `/v1/chat/completions` with `input_audio` (works with chat-audio ASR models such as `qwen3-asr-flash`). The chat fallback is one-shot and cannot emit partials; use `/v1/realtime` or `/v1/listen` for streaming.
+- Deepgram channels use `Adapter: deepgram` and authenticate upstream with `Authorization: Token <key>`. Deepgram has no `/v1/models`; channel sync uses a built-in catalog (`nova-3`, `nova-2`, `enhanced`, ...) instead.
+- Realtime session endpoints (`/v1/realtime/sessions`, `/v1/realtime/transcription_sessions`) are issued locally and return `id`, `expires_at` (10 minutes) and `client_secret.value` (`ek_...`). Browsers can connect to `/v1/realtime?api_key=ek_...` or `/v1/listen?api_key=ek_...` without custom headers. Session tokens are model-bound and rejected on non-WebSocket requests.
+- `/v1/listen?aggregate=1` keeps Deepgram's native partial/final messages and adds `gateway_transcript` (accumulated text with word-level overlap dedup) plus `gateway_final`. Without `aggregate=1`, the gateway is a pure pass-through.
+- For TTS upstreams returning PCM inside JSON (qwen/grok style), the gateway wraps PCM as WAV; pass `"response_format":"pcm"` to receive raw PCM.
+- Token usage in logs is observability-only: transcription uses upstream usage tokens or WAV duration × 1000 tokens/s; Deepgram pre-recorded uses `metadata.duration` or WAV header duration × 1000 tokens/s; speech uses upstream tokens or input characters ÷ 4; realtime/streaming uses connection seconds × 1000 tokens/s.
 
 ## Configuration
 
-All settings live in `config.yaml` at the repository root (mounted read‑only as `/app/config.yaml` in Docker; the binary reads it via `-config /app/config.yaml`, default `config.yaml`). Copy [`config.example.yaml`](config.example.yaml) to `config.yaml` and fill it in — the real file is git‑ignored because it holds secrets, and must be readable by the container user (uid 10001, e.g. `chmod 644 config.yaml`).
+All configuration lives in `config.yaml` at the repository root. In Docker it is mounted read-only at `/app/config.yaml` and read by the binary via `-config /app/config.yaml` (default `config.yaml`). Copy [`config.example.yaml`](config.example.yaml) to `config.yaml`; the real file is git-ignored because it contains secrets and must be readable by the container user (uid `10001`, e.g. `chmod 644 config.yaml`).
 
-Keys: `http_addr`, `db_path`, `admin_token`, `encrypt_seed`, `gateway_prefix`, `log_level`, `tz`, `proxy`, `trusted_proxies`, `session_ttl_hours`, `session_secret`, `cookie_secure`, `admin_email`, `admin_password`, `smtp`, `shutdown_grace`. `encrypt_seed` must stay unchanged once data exists, otherwise existing channel keys can no longer be decrypted. Apply changes with `make restart`. Circuit-breaker parameters can be tuned in the admin Settings.
+Every key is optional and falls back to its default; unknown keys prevent startup. Main keys:
 
-Deployment environment overrides (optional): `LLMSTACK_DB_PATH`, `LLMSTACK_SESSION_SECRET`, `LLMSTACK_SESSION_TTL_HOURS`,
-`LLMSTACK_COOKIE_SECURE`, `LLMSTACK_ADMIN_EMAIL`, `LLMSTACK_ADMIN_PASSWORD`.
+| Key | Default | Description |
+| --- | --- | --- |
+| `http_addr` | `:9876` | HTTP listen address |
+| `db_path` | `./data/llmgate.db` | SQLite database path (Docker: `/data/llmgate.db`) |
+| `admin_token` | auto-generated | Admin access token applied on each start; generate with `openssl rand -hex 24` |
+| `encrypt_seed` | auto-generated | API key encryption seed (32-byte hex or strong passphrase). Never change it once data exists |
+| `gateway_prefix` | `/` | Public gateway URL prefix |
+| `log_level` | `release` | Gin log mode: `debug` or `release` |
+| `tz` | `Asia/Shanghai` | Application timezone (dashboard stats + SQLite `localtime`) |
+| `proxy` | empty | Upstream outbound proxy (`socks5://`, `socks5h://`, `http://`, `https://`); empty for direct |
+| `trusted_proxies` | `[]` | Trusted reverse proxy IP/CIDR list; empty trusts no proxy |
+| `session_ttl_hours` | `720` | Login session lifetime in hours |
+| `session_secret` | auto-generated | HMAC secret for session tokens; persisted to the settings table when empty |
+| `cookie_secure` | `false` | Force `Secure` on session cookies; otherwise inferred from HTTPS or `X-Forwarded-Proto` |
+| `admin_email` / `admin_password` | `admin` / `AAaa00__` | Bootstrap admin account; change in production. Leave both empty to disable bootstrap |
+| `shutdown_grace` | `280` | Graceful shutdown wait in seconds; keep container `stop_grace_period` larger |
+| `smtp` | empty | Registration email verification SMTP settings (`host`, `port`, `username`, `password`, `from`, `tls`) |
+
+Additional environment overrides: `LLMSTACK_DB_PATH`, `LLMSTACK_SESSION_SECRET`, `LLMSTACK_SESSION_TTL_HOURS`, `LLMSTACK_COOKIE_SECURE`, `LLMSTACK_ADMIN_EMAIL`, `LLMSTACK_ADMIN_PASSWORD`.
+
+Runtime settings such as `registration_enabled`, `registration_invite_required`, allowed email domains and circuit-breaker thresholds can be changed in the admin **Settings** page.
 
 ### Authentication API
 
-- `POST /api/auth/send-code` `{"email"}` -> `200` sends a 6-digit verification code (10 min TTL, 60s resend cooldown); requires `smtp` config; duplicate email `409`.
-- `POST /api/auth/register` `{"email","password","code"}` -> `201 {"user":{"id","email"}}` + session cookie; invalid/expired code `400`; duplicate `409`.
-- `POST /api/auth/login` `{"email","password"}` -> `200 {"user":...}` + rotated session; failure `401 {"error":"invalid email or password"}`.
-- `POST /api/auth/logout` -> `204`, revokes session and clears cookie.
-- `GET /api/auth/me` -> `200 {"user":...}`; unauthenticated `401`.
+- `POST /api/auth/send-code` `{"email","invite_code"}` → `200` sends a 6-digit verification code (10 min TTL, 60s resend cooldown). Requires SMTP and a valid invite code when enabled; duplicate email `409`.
+- `POST /api/auth/register` `{"email","password","code","invite_code"}` → `201 {"user":...}` + session cookie. New accounts start as pending until approved by an admin.
+- `POST /api/auth/login` `{"email","password"}` → `200 {"user":...}` + session cookie. Pending users can sign in but business APIs return `403`.
+- `POST /api/auth/logout` → `204`, revokes the session and clears the cookie.
+- `GET /api/auth/me` → `200 {"user":...}`; unauthenticated `401`.
 
-All business APIs under `/api/admin/*` require either a valid user session (data scoped to that user's resources)
-or the admin token/admin session. Cross-user resource access returns `404`. Settings management is admin-only.
+All business APIs under `/api/admin/*` require a valid active user session (data scoped to that user) or an admin token/session. Cross-user resource access returns `404`; settings management is admin-only.
 
-### Legacy data migration
+### Users and legacy data
 
-Set `admin_email` and `admin_password` (or the matching env vars) to bootstrap an admin account: startup creates the
-account (bcrypt hash only, never overwriting an existing password) and backfills rows with `user_id = 0` to it.
-Defaults are `admin` / `AAaa00__` (change them in production). With both keys empty, legacy rows stay `user_id = 0`
-and are never visible to newly registered users.
+Administrators manage members in **Users**: approve pending registrations, enable/disable or delete accounts, reset passwords, and copy or refresh the current invite code.
+
+Set `admin_email` and `admin_password` (or matching environment variables) to bootstrap the admin account. Startup creates it with a bcrypt password (never overwriting an existing password) and assigns legacy rows with `user_id = 0` to it. With both empty, legacy rows stay at `user_id = 0` and are hidden from newly registered users.
+
+## Development
+
+Requirements: Go 1.27+, Node.js 22+.
+
+```bash
+make dev-backend   # backend on :9876 using ./config.yaml
+make dev-web       # Vite dev server proxying /api and /v1 to :9876
+make test          # Go tests
+make build         # build embedded frontend and bin/llmgate
+```
+
+Frontend tests and production build:
+
+```bash
+cd web
+npm test -- --run
+npm run build
+```
 
 ## Docs
 
-- Deployment & operations: [deploy.md](docs/deploy.md)
-- Design: [design.md](docs/design.md)
+- Deployment and operations: [docs/deploy.md](docs/deploy.md)
+- Design notes: [docs/design.md](docs/design.md)
 
 ## License
 

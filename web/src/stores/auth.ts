@@ -11,6 +11,7 @@ export const useAuthStore = defineStore('auth', () => {
 
   const isAuthenticated = computed(() => user.value !== null)
   const isAdmin = computed(() => user.value?.role === 'admin')
+  const isApproved = computed(() => user.value?.role === 'admin' || user.value?.status === undefined || user.value?.status === 1)
   const loading = computed(() => restoring.value || signingOut.value)
 
   async function restore(): Promise<void> {
@@ -50,6 +51,13 @@ export const useAuthStore = defineStore('auth', () => {
     else await sendRegisterCode(email)
   }
 
+  /** 重新拉取当前用户状态（用于待审批页面刷新审批结果）。 */
+  async function refresh(): Promise<AuthUser | null> {
+    const next = await fetchMe()
+    user.value = next
+    return next
+  }
+
   async function signOut(): Promise<void> {
     if (signingOut.value) return
     signingOut.value = true
@@ -70,5 +78,5 @@ export const useAuthStore = defineStore('auth', () => {
     restorePromise = null
   }
 
-  return { user, initialized, restoring, signingOut, loading, isAuthenticated, isAdmin, restore, signIn, signUp, requestCode, signOut, reset }
+  return { user, initialized, restoring, signingOut, loading, isAuthenticated, isAdmin, isApproved, restore, signIn, signUp, requestCode, refresh, signOut, reset }
 })

@@ -53,17 +53,23 @@ func buildGatewayURLs(a *app.App, c *gin.Context) []string {
 		hosts = append(hosts, h)
 	}
 
-	// 当前访问使用的域名优先（不展示 localhost）
-	if host != "" && !strings.EqualFold(host, "localhost") && net.ParseIP(host) == nil {
+	// 当前访问使用的地址优先（不展示 localhost）；如果是本机 IP 也原样保留
+	if host != "" && !strings.EqualFold(host, "localhost") {
 		addHost(host)
 	}
 	addHost("127.0.0.1")
 
-	// 仅展示 wlan 开头网卡的 IPv4 地址（无线局域网地址）
+	// 本机非回环 IPv4 地址（优先保留局域网 IP，忽略 docker/veth 等虚拟网卡）
 	if ifaces, err := net.Interfaces(); err == nil {
 		ips := make([]string, 0, 4)
 		for _, iface := range ifaces {
-			if !strings.HasPrefix(strings.ToLower(iface.Name), "wlan") {
+			if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
+				continue
+			}
+			name := strings.ToLower(iface.Name)
+			if strings.HasPrefix(name, "docker") || strings.HasPrefix(name, "br-") ||
+				strings.HasPrefix(name, "veth") || strings.HasPrefix(name, "virbr") ||
+				strings.HasPrefix(name, "podman") || strings.HasPrefix(name, "cni") {
 				continue
 			}
 			addrs, err := iface.Addrs()
@@ -76,7 +82,7 @@ func buildGatewayURLs(a *app.App, c *gin.Context) []string {
 					continue
 				}
 				ip := ipnet.IP.To4()
-				if ip == nil || ip.IsUnspecified() || ip.IsLoopback() {
+				if ip == nil || ip.IsUnspecified() || ip.IsLoopback() || !ip.IsPrivate() {
 					continue
 				}
 				ips = append(ips, ip.String())

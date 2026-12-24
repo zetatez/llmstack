@@ -166,7 +166,19 @@ func csrfOriginCheck() gin.HandlerFunc {
 func authMiddleware(a *app.App) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		// 已登录用户会话（邮箱登录）也允许访问业务 API，按用户归属隔离。
-		if u := tryUserSession(a, c); u != nil {
+		// 待审批账号可登录查看状态，但不能使用任何业务 API。
+		if u, err := lookupUserSession(a, c); err != nil {
+			c.AbortWithStatusJSON(http.StatusInternalServerError, gin.H{"error": "internal error"})
+			return
+		} else if u != nil {
+			if u.Status == models.UserStatusDisabled {
+				c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "unauthorized"})
+				return
+			}
+			if u.Status != models.UserStatusActive {
+				c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "account pending administrator approval"})
+				return
+			}
 			c.Set(ctxUserKey, u)
 			c.Next()
 			return

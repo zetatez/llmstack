@@ -54,9 +54,9 @@ func CreateInvite(db *sql.DB, codeHash, note string, maxUses int, expiresAt int6
 	}, nil
 }
 
-// ListInvites 按创建时间倒序返回邀请码元数据。
+// ListInvites 按创建时间倒序返回邀请码元数据（历史已撤销记录不再展示）。
 func ListInvites(db *sql.DB) ([]*Invite, error) {
-	rows, err := db.Query(`SELECT ` + inviteCols + ` FROM registration_invites ORDER BY id DESC LIMIT 500`)
+	rows, err := db.Query(`SELECT ` + inviteCols + ` FROM registration_invites WHERE revoked=0 ORDER BY id DESC LIMIT 500`)
 	if err != nil {
 		return nil, err
 	}
@@ -81,17 +81,20 @@ func GetInviteByHash(db *sql.DB, codeHash string) (*Invite, error) {
 	return v, err
 }
 
-// InviteUsable 判断邀请码在给定时间是否可用。
+// InviteUsable 判断邀请码在给定时间是否可用；MaxUses=0 表示不限使用次数。
 func InviteUsable(v *Invite, now int64) bool {
-	if v == nil || v.Revoked != 0 || v.UsedCount >= v.MaxUses {
+	if v == nil || v.Revoked != 0 {
+		return false
+	}
+	if v.MaxUses > 0 && v.UsedCount >= v.MaxUses {
 		return false
 	}
 	return v.ExpiresAt == 0 || v.ExpiresAt > now
 }
 
-// RevokeInvite 撤销邀请码；记录不存在返回 ErrNotFound。
-func RevokeInvite(db *sql.DB, id int64) error {
-	res, err := db.Exec(`UPDATE registration_invites SET revoked=1 WHERE id=? AND revoked=0`, id)
+// DeleteInvite 撤销并删除邀请码记录；记录不存在返回 ErrNotFound。
+func DeleteInvite(db *sql.DB, id int64) error {
+	res, err := db.Exec(`DELETE FROM registration_invites WHERE id=?`, id)
 	if err != nil {
 		return err
 	}
@@ -106,14 +109,15 @@ func RevokeInvite(db *sql.DB, id int64) error {
 }
 
 // RegisterUserWithInvite 在单个事务中校验并消耗邀请码、创建用户与会话。
-// 邮箱重复返回 ErrEmailExists；邀请码被并发消耗/撤销/过期返回 ErrInviteUnavailable。
+// MaxUses=0 表示不限使用次数；邮箱重复返回 ErrEmailExists；
+// 邀请码被并发消耗/撤销/过期返回 ErrInviteUnavailable。
 func RegisterUserWithInvite(db *sql.DB, u *models.User, tokenHash string, expiresAt, inviteID int64) (int64, error) {
 	var id int64
 	err := withTx(db, func(tx *sql.Tx) error {
 		now := models.Now()
 		res, err := tx.Exec(`UPDATE registration_invites
 			SET used_count=used_count+1, last_used_at=?
-			WHERE id=? AND revoked=0 AND used_count < max_uses AND (expires_at=0 OR expires_at > ?)`,
+			WHERE id=? AND revoked=0 AND (max_uses=0 OR used_count < max_uses) AND (expires_at=0 OR expires_at > ?)`,
 			now, inviteID, now)
 		if err != nil {
 			return err

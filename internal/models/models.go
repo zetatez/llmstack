@@ -3,12 +3,18 @@ package models
 import "time"
 
 // User 是注册用户（邮箱 + 密码登录）。
+const (
+	UserStatusDisabled = 0 // 管理员禁用
+	UserStatusActive   = 1 // 已通过管理员审批，可正常使用
+	UserStatusPending  = 2 // 刚注册，等待管理员审批
+)
+
 type User struct {
 	ID           int64  `json:"id"`
 	Email        string `json:"email"`
 	Name         string `json:"name"`
 	PasswordHash string `json:"-"`
-	Status       int    `json:"status"` // 1 启用 / 0 禁用
+	Status       int    `json:"status"` // 0 禁用 / 1 启用 / 2 待审批
 	CreatedAt    int64  `json:"created_at"`
 	UpdatedAt    int64  `json:"updated_at"`
 	LastLoginAt  int64  `json:"last_login_at"`

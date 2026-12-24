@@ -1,5 +1,5 @@
 #!/usr/bin/env sh
-# 构建前端产物并拷贝到 internal/web/dist（供 go:embed 使用）。
+# Build the frontend and copy the output to internal/web/dist (for go:embed).
 set -e
 cd "$(dirname "$0")/.."
 

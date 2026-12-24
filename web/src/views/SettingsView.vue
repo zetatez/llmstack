@@ -2,7 +2,7 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { settingsApi, type SettingItem } from '../api'
-import { Setting, Monitor, WarningFilled, Timer, Refresh, User, Document } from '@element-plus/icons-vue'
+import { Setting, Monitor, WarningFilled, Timer, Refresh, User, Document, Search } from '@element-plus/icons-vue'
 
 const form = reactive<Record<string, string>>({})
 const rows = ref<SettingItem[]>([])
@@ -10,6 +10,7 @@ const original = ref<Record<string, string>>({})
 const loading = ref(false)
 const saving = ref(false)
 const active = ref('')
+const query = ref('')
 
 interface SettingMeta {
   type: 'number' | 'boolean' | 'text'
@@ -91,6 +92,36 @@ const groups = computed(() => {
 
 const current = computed(() => groups.value.find((g) => g.classification === active.value) || groups.value[0])
 
+const searching = computed(() => !!query.value.trim())
+
+function matchRow(row: SettingItem, q: string): boolean {
+  if (!q) return true
+  return [row.key, title(row.key), row.description || '', row.classification]
+    .some((v) => v.toLowerCase().includes(q))
+}
+
+const searchResults = computed(() => {
+  const q = query.value.trim().toLowerCase()
+  if (!q) return []
+  return rows.value.filter((row) => matchRow(row, q))
+})
+
+// 搜索时侧边栏只列出包含匹配项的配置分类，并显示匹配数量
+const navGroups = computed(() => {
+  const q = query.value.trim().toLowerCase()
+  if (!q) return groups.value
+  return groups.value
+    .map((g) => ({ classification: g.classification, items: g.items.filter((it) => matchRow(it, q)) }))
+    .filter((g) => g.items.length > 0)
+})
+
+const displayItems = computed(() => (searching.value ? searchResults.value : current.value?.items ?? []))
+
+function selectCategory(classification: string) {
+  query.value = ''
+  active.value = classification
+}
+
 function isEditable(row: SettingItem): boolean {
   return !!meta[row.key]
 }
@@ -137,6 +168,13 @@ onMounted(load)
         <p class="view-sub">Platform-level configuration for gateways, failover, registration and logging.</p>
       </div>
       <div class="view-actions">
+        <el-input
+          v-model="query"
+          placeholder="Search settings..."
+          clearable
+          :prefix-icon="Search"
+          class="search-input"
+        />
         <span v-if="dirty" class="dirty">Unsaved changes</span>
         <el-button v-if="dirty" :disabled="saving" @click="resetChanges">Discard</el-button>
         <el-button type="primary" :loading="saving" :disabled="!dirty || saving" @click="save">Save changes</el-button>
@@ -148,12 +186,12 @@ onMounted(load)
         <div class="nav-label">Categories</div>
         <nav class="settings-nav">
           <button
-            v-for="g in groups"
+            v-for="g in navGroups"
             :key="g.classification"
             type="button"
             class="nav-item"
-            :class="{ active: g.classification === current?.classification }"
-            @click="active = g.classification"
+            :class="{ active: !searching && g.classification === current?.classification }"
+            @click="selectCategory(g.classification)"
           >
             <el-icon :size="14"><component :is="sectionIcon[g.classification] || Setting" /></el-icon>
             <span class="nav-text">{{ g.classification }}</span>
@@ -162,18 +200,23 @@ onMounted(load)
         </nav>
       </el-card>
 
-      <el-card shadow="never" class="content-card" v-if="current">
+      <el-card shadow="never" class="content-card" v-if="searching || current">
         <div class="content-head">
           <div class="content-head-text">
-            <div class="content-title">{{ current.classification }}</div>
-            <div class="content-sub">{{ sectionDesc[current.classification] || 'Platform-level configuration.' }}</div>
+            <div class="content-title">{{ searching ? 'Search results' : current?.classification }}</div>
+            <div class="content-sub">
+              <template v-if="searching">Matching settings across all categories for “{{ query.trim() }}”.</template>
+              <template v-else>{{ sectionDesc[current?.classification || ''] || 'Platform-level configuration.' }}</template>
+            </div>
           </div>
-          <el-tag size="small" effect="plain" round>{{ current.items.length }} items</el-tag>
+          <el-tag size="small" effect="plain" round>
+            {{ searching ? `${searchResults.length} match${searchResults.length === 1 ? '' : 'es'}` : `${current?.items.length ?? 0} items` }}
+          </el-tag>
         </div>
 
-        <div class="settings-list">
+        <div v-if="displayItems.length" class="settings-list">
           <div
-            v-for="row in current.items"
+            v-for="row in displayItems"
             :key="row.key"
             class="setting-row"
             :class="{ 'is-readonly': !isEditable(row) }"
@@ -181,6 +224,7 @@ onMounted(load)
             <div class="row-info">
               <div class="row-title">
                 <span>{{ title(row.key) }}</span>
+                <el-tag v-if="searching" size="small" type="info" effect="plain" round>{{ row.classification }}</el-tag>
                 <el-tag v-if="!isEditable(row)" size="small" type="info" effect="plain" round>read-only</el-tag>
               </div>
               <div class="row-desc">{{ row.description || '—' }}</div>
@@ -211,6 +255,9 @@ onMounted(load)
             </div>
           </div>
         </div>
+        <div v-else class="search-empty">
+          <el-empty :description="`No settings match “${query.trim()}”`" :image-size="52" />
+        </div>
       </el-card>
     </div>
   </div>
@@ -226,6 +273,12 @@ onMounted(load)
   display: flex;
   align-items: flex-start;
   gap: 12px;
+}
+.search-input {
+  width: 240px;
+}
+.search-empty {
+  padding: 8px 0 14px;
 }
 .nav-card {
   width: 204px;

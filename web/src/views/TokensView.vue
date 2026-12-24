@@ -2,14 +2,16 @@
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { CircleCheck, CircleClose, CopyDocument, Key, Plus, Refresh, Search } from '@element-plus/icons-vue'
-import { settingsApi, tokensApi } from '../api'
+import { tokensApi } from '../api'
 import type { GatewayToken } from '../api'
 import { fmtDateTime } from '../utils/format'
 import { useCopy } from '../utils/copy'
+import { useGatewayEndpoint } from '../utils/gateway'
 
 const list = ref<GatewayToken[]>([])
 const loading = ref(false)
-const gatewayBase = ref('')
+const { endpoint: gatewayBase, endpoints: gatewayEndpoints, loadGatewayEndpoint, selectEndpoint } = useGatewayEndpoint()
+function onEndpointChange(url: string) { selectEndpoint(url) }
 const query = ref('')
 const page = ref(1)
 const pageSize = ref(50)
@@ -127,16 +129,6 @@ async function resetKey(t: GatewayToken) {
   }
 }
 
-async function loadGatewayBase() {
-  let prefixPath = '/'
-  try {
-    const items = await settingsApi.get()
-    prefixPath = items.find((i) => i.key === 'gateway_prefix')?.val || '/'
-  } catch { /* use default prefix */ }
-  const prefix = prefixPath === '/' ? '' : prefixPath.replace(/\/$/, '')
-  gatewayBase.value = `${window.location.origin}${prefix}/v1`
-}
-
 async function copyGatewayBase() {
   if (await copy(gatewayBase.value, 'gw')) ElMessage.success('Copied')
 }
@@ -156,7 +148,7 @@ async function remove(t: GatewayToken) {
 }
 
 onMounted(async () => {
-  await Promise.all([load(), loadGatewayBase()])
+  await Promise.all([load(), loadGatewayEndpoint()])
 })
 </script>
 
@@ -182,7 +174,15 @@ onMounted(async () => {
 
     <div class="gateway-bar">
       <span class="gl">Gateway endpoint</span>
-      <code>{{ gatewayBase }}</code>
+      <el-select
+        :model-value="gatewayBase"
+        class="endpoint-select"
+        size="small"
+        placeholder="Gateway endpoint"
+        @change="onEndpointChange"
+      >
+        <el-option v-for="ep in gatewayEndpoints" :key="ep" :label="ep" :value="ep" />
+      </el-select>
       <el-button link type="primary" size="small" @click="copyGatewayBase">
         <el-icon :size="14"><CopyDocument /></el-icon>&nbsp;{{ copied === 'gw' ? 'Copied' : 'Copy' }}
       </el-button>
@@ -239,17 +239,17 @@ onMounted(async () => {
           class="dense-table tokens-table"
           empty-text="No API keys yet — create one to get started"
         >
-          <el-table-column label="Name" min-width="160" show-overflow-tooltip>
+          <el-table-column label="Name" min-width="150" show-overflow-tooltip>
             <template #default="{ row }">
               <span class="key-name">{{ row.name || 'default' }}</span>
             </template>
           </el-table-column>
-          <el-table-column label="API Key" width="190">
+          <el-table-column label="API Key" width="140">
             <template #default="{ row }">
               <code class="token-code">sk-...{{ row.token_tail || '****' }}</code>
             </template>
           </el-table-column>
-          <el-table-column label="Status" width="128">
+          <el-table-column label="Status" width="124">
             <template #default="{ row }">
               <div class="status-cell">
                 <el-switch :model-value="row.enabled === 1" size="small" @change="toggle(row)" />
@@ -260,20 +260,20 @@ onMounted(async () => {
               </div>
             </template>
           </el-table-column>
-          <el-table-column label="Expires" width="150">
+          <el-table-column label="Expires" width="132">
             <template #default="{ row }">
               <span :class="{ dim: !row.expires_at }">{{ row.expires_at ? fmtDateTime(row.expires_at) : 'Never' }}</span>
             </template>
           </el-table-column>
-          <el-table-column label="Last used" width="150">
+          <el-table-column label="Last used" width="132">
             <template #default="{ row }">
               <span :class="{ dim: !row.last_used_at }">{{ fmtDateTime(row.last_used_at, 'Never') }}</span>
             </template>
           </el-table-column>
-          <el-table-column label="Created" width="150">
+          <el-table-column label="Created" width="132">
             <template #default="{ row }">{{ fmtDateTime(row.created_at) }}</template>
           </el-table-column>
-          <el-table-column label="Actions" width="214" fixed="right">
+          <el-table-column label="Actions" width="188" fixed="right">
             <template #default="{ row }">
               <el-button link type="primary" size="small" @click="copyToken(row)">
                 {{ copied === `token:${row.id}` ? 'Copied' : 'Copy' }}
@@ -353,17 +353,24 @@ onMounted(async () => {
   text-transform: uppercase;
   color: var(--ll-subtle);
 }
-.gateway-bar code {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+.endpoint-select {
+  width: 420px;
+  max-width: 100%;
+}
+.endpoint-select :deep(.el-select__wrapper) {
+  min-height: 28px;
+  padding: 0 8px;
   background: var(--ll-soft);
+  box-shadow: none;
   border-radius: 6px;
-  padding: 3px 9px;
-  color: var(--ll-primary);
+}
+.endpoint-select :deep(.el-select__selected-item) {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 11.5px;
-  max-width: 520px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  color: var(--ll-primary);
+}
+.endpoint-select :deep(.el-select__caret) {
+  color: var(--ll-muted);
 }
 .stat-strip {
   flex-shrink: 0;

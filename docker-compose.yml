@@ -1,20 +1,20 @@
-# llmgate 单容器部署。
-# 配置全部来自 config.yaml（只读挂载到 /app/config.yaml），不再使用环境变量配置。
-# 首次部署：
-#   cp config.example.yaml config.yaml   # 填 admin_token / encrypt_seed 等
+# llmgate single-container deployment.
+# All configuration comes from config.yaml (mounted read-only at /app/config.yaml); environment variables are no longer used.
+# First deployment:
+#   cp config.example.yaml config.yaml   # fill in admin_token / encrypt_seed, etc.
 #   docker compose up -d --build
 services:
   llmgate:
     build:
       context: .
-      # BuildKit 缓存（npm / go mod / go build），需 DOCKER_BUILDKIT=1（Docker 23+ 默认开启）
+      # BuildKit cache (npm / go mod / go build); requires DOCKER_BUILDKIT=1 (enabled by default in Docker 23+)
     restart: unless-stopped
-    # 当前沿用 host 网络：容器直接监听 config.yaml 中的 http_addr（默认 :9876）。
-    # healthcheck 因此访问 127.0.0.1:9876；改端口时同步修改下面的 url。
+    # Uses host networking: the container listens directly on http_addr from config.yaml (default :9876).
+    # The healthcheck therefore targets 127.0.0.1:9876; update the url below if you change the port.
     network_mode: host
     volumes:
       - ./config.yaml:/app/config.yaml:ro
-      # SQLite 数据（config.yaml 中 db_path 建议 /data/llmgate.db）
+      # SQLite data (set db_path to /data/llmgate.db in config.yaml)
       - ./data:/data
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://127.0.0.1:9876/healthz"]
@@ -27,6 +27,6 @@ services:
       options:
         max-size: "10m"
         max-file: "3"
-    # 停机宽限：给长流式足够的自然收尾时间，避免 docker 默认 10s 后 SIGKILL 掐断在途流。
-    # 应大于应用内 shutdown_grace_sec（默认 280s）。
+    # Stop grace period: gives long streams enough time to finish naturally, avoiding Docker's default 10s SIGKILL cutting off in-flight streams.
+    # Should be greater than the app's shutdown_grace (default 280s).
     stop_grace_period: 300s

@@ -36,6 +36,10 @@ function startCountdown(seconds = 60) {
 
 async function onSendCode() {
   if (sending.value || countdown.value > 0) return
+  if (!inviteCode.value.trim()) {
+    error.value = 'An invite code is required to register.'
+    return
+  }
   if (!isValidEmail(email.value)) {
     error.value = 'Enter a valid email address.'
     return
@@ -55,6 +59,10 @@ async function onSendCode() {
 
 async function onSubmit() {
   if (loading.value) return
+  if (!inviteCode.value.trim()) {
+    error.value = 'An invite code is required to register.'
+    return
+  }
   error.value = validateRegistration(email.value, password.value, code.value)
   if (error.value) return
 
@@ -66,7 +74,7 @@ async function onSubmit() {
       code: code.value.trim(),
       ...(inviteCode.value.trim() ? { invite_code: inviteCode.value.trim() } : {}),
     })
-    ElMessage.success('Account created')
+    ElMessage.success('Account created — awaiting administrator approval')
     await router.replace(safeRedirect(route.query.redirect))
   } catch (err: unknown) {
     error.value = authErrorMessage(err, 'register')
@@ -92,9 +100,9 @@ onBeforeUnmount(() => window.clearInterval(timer))
           <p>Create a private workspace with isolated channels, API keys, routes and request history.</p>
         </div>
         <ul class="hero-points">
-          <li>Invite-only email signup</li>
+          <li>Invite-code email signup</li>
+          <li>Admin-approved workspace access</li>
           <li>Isolated data for every member</li>
-          <li>Ready in less than a minute</li>
         </ul>
         <div class="hero-foot">Secure multi-user gateway console</div>
       </section>
@@ -106,7 +114,7 @@ onBeforeUnmount(() => window.clearInterval(timer))
         </div>
         <div class="panel-head">
           <h2 class="title">Create your account</h2>
-          <p class="subtitle">You need a valid invite code from your administrator.</p>
+          <p class="subtitle">You need a valid invite code from your administrator. Your account can be used once approved.</p>
         </div>
 
         <el-alert v-if="error" class="error" type="error" :title="error" :closable="false" show-icon role="alert" />
@@ -116,7 +124,7 @@ onBeforeUnmount(() => window.clearInterval(timer))
             <el-input v-model="email" type="email" placeholder="Email" size="large" autocomplete="email" aria-label="Email" :disabled="loading" />
           </el-form-item>
           <el-form-item>
-            <el-input v-model="inviteCode" type="text" placeholder="Invite code (required unless open registration is enabled)" size="large" autocomplete="off" aria-label="Invite code" :disabled="loading" />
+            <el-input v-model="inviteCode" type="text" placeholder="Invite code (required)" size="large" autocomplete="off" aria-label="Invite code" :disabled="loading" />
           </el-form-item>
           <el-form-item>
             <div class="code-row">

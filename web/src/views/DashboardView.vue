@@ -8,13 +8,14 @@ import { GridComponent, LegendComponent, TooltipComponent } from 'echarts/compon
 import { CanvasRenderer } from 'echarts/renderers'
 
 echarts.use([BarChart, LineChart, GridComponent, LegendComponent, TooltipComponent, CanvasRenderer])
-import { logsApi, settingsApi } from '../api'
+import { logsApi } from '../api'
 import type { DashboardPayload } from '../api'
 import { ElMessage } from 'element-plus'
 import { Connection, ChatDotRound, WarningFilled, CopyDocument, Refresh, Document, EditPen, CircleCheck } from '@element-plus/icons-vue'
 import { usageVendorOf } from '../utils/vendor'
 import { fmtShort } from '../utils/format'
 import { useCopy } from '../utils/copy'
+import { useGatewayEndpoint } from '../utils/gateway'
 import { PALETTE, AXIS_TOOLTIP, buildDailyStack } from '../utils/chart'
 import type { DailyTokenPoint } from '../utils/chart'
 
@@ -29,7 +30,8 @@ let shareChart: echarts.ECharts | null = null
 const hourEl = ref<HTMLDivElement>()
 let hourChart: echarts.ECharts | null = null
 const shareMode = ref<'model' | 'vendor'>('model')
-const gatewayBase = ref('')
+const { endpoint: gatewayBase, endpoints: gatewayEndpoints, loadGatewayEndpoint, selectEndpoint } = useGatewayEndpoint()
+function onEndpointChange(url: string) { selectEndpoint(url) }
 const days = ref(7)
 
 function humanNum(n: number | null | undefined): string {
@@ -55,16 +57,6 @@ async function load() {
     renderHourChart()
     renderShareChart()
   }
-}
-
-async function loadGatewayBase() {
-  try {
-    let p = '/'
-    const items = await settingsApi.get()
-    p = items.find((i) => i.key === 'gateway_prefix')?.val || '/'
-    const prefix = p === '/' ? '' : p.replace(/\/$/, '')
-    gatewayBase.value = `${window.location.origin}${prefix}/v1`
-  } catch { /* keep fallback */ }
 }
 
 const { copied, copy } = useCopy()
@@ -317,7 +309,7 @@ function onResize() {
 }
 
 onMounted(async () => {
-  await Promise.all([load(), loadGatewayBase()])
+  await Promise.all([load(), loadGatewayEndpoint()])
   window.addEventListener('resize', onResize)
 })
 onBeforeUnmount(() => {
@@ -349,7 +341,15 @@ onBeforeUnmount(() => {
     <!-- Gateway endpoint -->
     <div class="gateway-bar">
       <span class="gl">Gateway endpoint</span>
-      <code>{{ gatewayBase }}</code>
+      <el-select
+        :model-value="gatewayBase"
+        class="endpoint-select"
+        size="small"
+        placeholder="Gateway endpoint"
+        @change="onEndpointChange"
+      >
+        <el-option v-for="ep in gatewayEndpoints" :key="ep" :label="ep" :value="ep" />
+      </el-select>
       <el-button link type="primary" size="small" @click="copyGatewayBase">
         <el-icon :size="14"><CopyDocument /></el-icon>&nbsp;{{ copied === 'gw' ? 'Copied' : 'Copy' }}
       </el-button>
@@ -493,8 +493,8 @@ onBeforeUnmount(() => {
             <el-table-column label="Time" width="96">
               <template #default="{ row }">{{ fmtShort(row.created_at) }}</template>
             </el-table-column>
-            <el-table-column prop="display_model" label="Model" min-width="100" show-overflow-tooltip />
-            <el-table-column prop="error_code" label="Error" min-width="100" show-overflow-tooltip>
+            <el-table-column prop="display_model" label="Model" min-width="160" show-overflow-tooltip />
+            <el-table-column prop="error_code" label="Error" min-width="140" show-overflow-tooltip>
               <template #default="{ row }"><span class="dim err">{{ row.error_code || row.status }}</span></template>
             </el-table-column>
           </el-table>
@@ -550,17 +550,24 @@ onBeforeUnmount(() => {
   text-transform: uppercase;
   color: var(--ll-subtle);
 }
-.gateway-bar code {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+.endpoint-select {
+  width: 440px;
+  max-width: 100%;
+}
+.endpoint-select :deep(.el-select__wrapper) {
+  min-height: 28px;
+  padding: 0 8px;
   background: var(--ll-soft);
+  box-shadow: none;
   border-radius: 7px;
-  padding: 4px 10px;
+}
+.endpoint-select :deep(.el-select__selected-item) {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11.5px;
   color: var(--ll-primary);
-  font-size: 12px;
-  max-width: 440px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+}
+.endpoint-select :deep(.el-select__caret) {
+  color: var(--ll-muted);
 }
 .mt-stats {
   margin-top: 16px;

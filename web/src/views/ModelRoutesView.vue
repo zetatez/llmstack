@@ -304,11 +304,11 @@ onMounted(load)
                 <el-table-column type="expand">
                   <template #default="{ row }">
                     <el-table :data="row.routes" size="small" class="inner-table dense-table" @row-click.stop>
-                      <el-table-column prop="channel_name" label="Channel" min-width="160" />
+                      <el-table-column prop="channel_name" label="Channel" min-width="150" />
                       <el-table-column prop="upstream_model" label="Upstream Model" min-width="160" show-overflow-tooltip />
-                      <el-table-column prop="priority" label="Priority" width="90" />
-                      <el-table-column prop="weight" label="Weight" width="80" />
-                      <el-table-column label="Enabled" width="130">
+                      <el-table-column prop="priority" label="Priority" width="72" />
+                      <el-table-column prop="weight" label="Weight" width="66" />
+                      <el-table-column label="Enabled" width="96">
                         <template #default="{ row: r }">
                           <el-tooltip :content="r.channel_enabled ? (r.enabled ? 'Active' : 'Route disabled') : 'Channel is disabled — route inactive'">
                             <el-tag :type="r.effective_enabled ? 'success' : 'info'" size="small">
@@ -317,7 +317,7 @@ onMounted(load)
                           </el-tooltip>
                         </template>
                       </el-table-column>
-                      <el-table-column label="Actions" width="130">
+                      <el-table-column label="Actions" width="110">
                         <template #default="{ row: r }">
                           <el-button link type="primary" size="small" @click.stop="openEdit(r)">Edit</el-button>
                           <el-button link type="danger" size="small" @click.stop="remove(r)">Delete</el-button>
@@ -328,13 +328,13 @@ onMounted(load)
                 </el-table-column>
 
                 <el-table-column prop="display_name" label="Model Name" min-width="220" sortable show-overflow-tooltip />
-                <el-table-column label="Channels" width="130">
+                <el-table-column label="Channels" width="112">
                   <template #default="{ row }">
                     <el-tag :type="row.count > 1 ? 'warning' : 'info'" size="small">{{ row.count }} channel(s)</el-tag>
                   </template>
                 </el-table-column>
-                <el-table-column prop="defaultChannel" label="Primary" min-width="140" show-overflow-tooltip />
-                <el-table-column label="Status" width="130">
+                <el-table-column prop="defaultChannel" label="Primary" min-width="150" show-overflow-tooltip />
+                <el-table-column label="Status" width="112">
                   <template #default="{ row }">
                     <el-tag :type="row.enabledCount > 0 ? 'success' : 'danger'" size="small">
                       {{ row.enabledCount > 0 ? `Active ${row.enabledCount}/${row.count}` : 'All inactive' }}
@@ -373,14 +373,14 @@ onMounted(load)
                     <el-table :data="row.routes" size="small" class="inner-table dense-table">
                       <el-table-column prop="channel_name" label="Channel" min-width="140" />
                       <el-table-column prop="upstream_model" label="Upstream Model" min-width="150" show-overflow-tooltip />
-                      <el-table-column prop="priority" label="Priority" width="80" />
-                      <el-table-column prop="weight" label="Weight" width="70" />
-                      <el-table-column label="Enabled" width="90">
+                      <el-table-column prop="priority" label="Priority" width="72" />
+                      <el-table-column prop="weight" label="Weight" width="64" />
+                      <el-table-column label="Enabled" width="84">
                         <template #default="{ row: r }">
                           <el-tag :type="r.effective_enabled ? 'success' : 'info'" size="small">{{ r.effective_enabled ? 'Active' : 'Inactive' }}</el-tag>
                         </template>
                       </el-table-column>
-                      <el-table-column label="Actions" width="110">
+                      <el-table-column label="Actions" width="78">
                         <template #default="{ row: r }">
                           <el-button link type="danger" size="small" @click="deleteCustomMapping(r)">Delete</el-button>
                         </template>
@@ -388,18 +388,18 @@ onMounted(load)
                     </el-table>
                   </template>
                 </el-table-column>
-                <el-table-column prop="display_name" label="External name" min-width="160" />
-                <el-table-column label="Mappings / Active" width="150">
+                <el-table-column prop="display_name" label="External name" min-width="170" />
+                <el-table-column label="Mappings / Active" width="126">
                   <template #default="{ row }">
                     <el-tag :type="row.enabledCount > 0 ? 'success' : 'danger'" size="small">{{ row.enabledCount }}/{{ row.count }} active</el-tag>
                   </template>
                 </el-table-column>
-                <el-table-column label="Default upstream" min-width="170" show-overflow-tooltip>
+                <el-table-column label="Default upstream" min-width="190" show-overflow-tooltip>
                   <template #default="{ row }">
                     {{ row.routes[0]?.channel_name }} → {{ row.routes[0]?.upstream_model }}
                   </template>
                 </el-table-column>
-                <el-table-column label="Actions" width="150" fixed="right">
+                <el-table-column label="Actions" width="132" fixed="right">
                   <template #default="{ row }">
                     <el-button link type="primary" size="small" @click="openCustomEdit(row)">Edit</el-button>
                     <el-button link type="danger" size="small" @click="deleteCustomGroup(row)">Delete Group</el-button>

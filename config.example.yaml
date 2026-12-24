@@ -1,60 +1,17 @@
-# llmstack 配置示例：cp config.example.yaml config.yaml 后按需修改。
-# 真实配置 config.yaml 含密钥，已在 .gitignore / .dockerignore 中排除，请勿提交。
-# 所有键均为必填项（留空则使用下面的默认值）；未知键会被拒绝启动。
+# llmstack configuration (copy to config.yaml).
+# All keys are optional and fall back to defaults; unknown keys are rejected.
+# config.yaml contains secrets and is excluded from git and Docker builds.
 
-# HTTP 监听地址。默认 ":9876"（vite 开发代理也指向 :9876）。
 http_addr: ":9876"
-
-# SQLite 数据库路径。Docker 内固定为 /data/llmgate.db（挂载 ./data:/data）。
 db_path: ./data/llmgate.db
-
-# 管理端访问令牌（每次启动生效）。用 openssl rand -hex 24 生成；改后重启即用新令牌登录。
+# Admin access token (openssl rand -hex 24); empty = generate on first start.
 admin_token: change-me
-
-# API Key 加密种子（32 字节 hex 或任意强口令）。务必与既有数据保持一致——
-# 换值后既有渠道 Key 将无法解密。用 openssl rand -hex 32 生成并妥善保存。
+# API key encryption seed (openssl rand -hex 32); never change after data exists.
 encrypt_seed: change-me
-
-# 开放网关前缀，默认 "/"（即 /v1/chat/completions）。
-gateway_prefix: /
-
-# gin 日志模式：debug / release。
-log_level: release
-
-# 应用时区（仪表盘“今日”统计 + SQLite localtime），默认 Asia/Shanghai。
-tz: Asia/Shanghai
-
-# 上游出站代理（绕过网络过滤）：socks5:// / socks5h:// / http:// / https://；直连留空。
-proxy: ""
-
-# 受信反向代理（IP/CIDR 列表）。留空 = 不信任任何代理，客户端 IP 取 TCP 对端。
-# 放在 Nginx/Caddy 后面时填写代理地址，例如 ["127.0.0.1"]。
-trusted_proxies: []
-
-# 会话有效期（小时），默认 720 = 30 天（管理员与用户登录会话）。
-session_ttl_hours: 720
-
-# 会话令牌 HMAC 密钥（用 openssl rand -hex 32 生成）。留空时首次启动自动生成并持久化到数据库 settings。
-session_secret: ""
-
-# 强制会话 Cookie 带 Secure（HTTPS 部署建议 true）；false/未配置时按直连 TLS 或 X-Forwarded-Proto 自动判断。
-cookie_secure: false
-
-# 管理员 bootstrap（遗留单用户数据迁移）。两者同时配置时创建/确保管理员并把旧数据归属给它；
-# 管理员已存在时不会覆盖其密码哈希。登录标识不要求是邮箱（默认 admin），生产环境请修改默认密码。
-# 也支持环境变量 LLMSTACK_ADMIN_EMAIL / LLMSTACK_ADMIN_PASSWORD；两项都留空可禁用管理员 bootstrap。
+# Bootstrap admin account; set both to "" to disable.
 admin_email: "admin"
 admin_password: "AAaa00__"
-
-# 优雅停机等待秒数，默认 280。容器 stop_grace_period 应大于该值。
-shutdown_grace: 280
-
-# 注册邮箱验证码 SMTP 配置（留空 host/from 则禁用邮件发送，注册会提示未配置）。
-# 端口 465 使用隐式 TLS；其他端口默认 STARTTLS（tls: false 可关闭）。
+# Registration email verification; empty host disables email delivery.
 smtp:
   host: ""
-  port: 587
-  username: ""
-  password: ""
   from: "LLMSTACK <noreply@example.com>"
-  tls: true

@@ -139,28 +139,13 @@ export const usersApi = {
   remove: (id: number) => adminApi.delete<DataEnvelope<string>>(`/users/${id}`).then(unwrap),
 }
 
-export interface AdminInvite {
-  id: number
-  note: string
-  max_uses: number
-  used_count: number
+export interface RegistrationInvite {
+  code: string
+  rotated_at: number
   expires_at: number
-  revoked: number
-  created_at: number
-  last_used_at: number
-}
-
-export interface CreateInvitePayload {
-  note?: string
-  max_uses?: number
-  expires_in_hours?: number
 }
 
 export const invitesApi = {
-  list: () => adminApi.get<DataEnvelope<AdminInvite[]>>('/invites').then(unwrap),
-  create: async (payload: CreateInvitePayload): Promise<{ invite: AdminInvite; code: string }> => {
-    const res = await adminApi.post<{ data: AdminInvite; code: string }>('/invites', payload)
-    return { invite: res.data.data, code: res.data.code }
-  },
-  revoke: (id: number) => adminApi.delete<DataEnvelope<string>>(`/invites/${id}`).then(unwrap),
+  current: () => adminApi.get<DataEnvelope<RegistrationInvite>>('/invites').then(unwrap),
+  refresh: () => adminApi.post<DataEnvelope<RegistrationInvite>>('/invites/refresh', {}).then(unwrap),
 }
