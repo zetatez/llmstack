@@ -27,6 +27,23 @@ function save(url: string) {
 }
 
 /**
+ * Public origin for shareable links (e.g. invite links): keep the current
+ * non-loopback origin (IP or domain), and prefer a LAN IP from gateway
+ * endpoints when the console is opened via localhost / 127.0.0.1.
+ */
+export function publicOrigin(endpoints: string[] = []): string {
+  const origin = window.location.origin
+  if (!isLoopback(origin)) return origin
+  for (const ep of endpoints) {
+    try {
+      const candidate = new URL(ep).origin
+      if (!isLoopback(candidate)) return candidate
+    } catch { /* ignore malformed endpoint */ }
+  }
+  return origin
+}
+
+/**
  * 网关 Base URL：优先保留用户已选地址；默认保留当前访问 IP / 域名，
  * 通过 localhost 访问时优先展示本机局域网 IP，避免只给出 127.0.0.1。
  */
@@ -57,7 +74,7 @@ export function useGatewayEndpoint() {
     endpoints.value = list
 
     const saved = readSaved()
-    if (saved && list.includes(saved)) {
+    if (saved && list.includes(saved) && (!isLoopback(saved) || !list.some((u) => !isLoopback(u)))) {
       endpoint.value = saved
       return
     }

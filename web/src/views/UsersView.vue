@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { invitesApi, usersApi, type AdminUser, type RegistrationInvite } from '../api'
+import { gatewayApi, invitesApi, usersApi, type AdminUser, type RegistrationInvite } from '../api'
+import { publicOrigin } from '../utils/gateway'
 import { fmtDateTime } from '../utils/format'
 import { Refresh, RefreshRight, CopyDocument } from '@element-plus/icons-vue'
 
@@ -12,9 +13,10 @@ const busyId = ref<number | null>(null)
 const invite = ref<RegistrationInvite | null>(null)
 const invitesLoading = ref(false)
 const refreshingInvite = ref(false)
+const inviteOrigin = ref(window.location.origin)
 
 const inviteLink = computed(() =>
-  invite.value ? `${window.location.origin}/register?invite=${encodeURIComponent(invite.value.code)}` : ''
+  invite.value ? `${inviteOrigin.value}/register?invite=${encodeURIComponent(invite.value.code)}` : ''
 )
 
 async function load() {
@@ -31,7 +33,12 @@ async function load() {
 async function loadInvites() {
   invitesLoading.value = true
   try {
-    invite.value = await invitesApi.current()
+    const [current, endpoints] = await Promise.all([
+      invitesApi.current(),
+      gatewayApi.endpoints().catch(() => [] as string[]),
+    ])
+    invite.value = current
+    inviteOrigin.value = publicOrigin(endpoints || [])
   } catch (e: any) {
     ElMessage.error(e?.response?.data?.error || 'Failed to load invite code')
   } finally {
@@ -41,10 +48,9 @@ async function loadInvites() {
 
 async function copyInvite() {
   if (!invite.value) return
-  const text = `Invite code: ${invite.value.code}\nLink: ${inviteLink.value}`
   try {
-    await navigator.clipboard.writeText(text)
-    ElMessage.success('Invite code and link copied')
+    await navigator.clipboard.writeText(inviteLink.value)
+    ElMessage.success('Invite link copied')
   } catch {
     ElMessage.error('Copy failed; please select and copy manually')
   }
@@ -178,7 +184,7 @@ onMounted(refreshAll)
           <span class="invite-meta">Expires {{ fmtDateTime(invite.expires_at) }}</span>
           <span class="invite-actions">
             <el-button size="small" @click="copyInvite">
-              <el-icon :size="13"><CopyDocument /></el-icon>&nbsp;Copy
+              <el-icon :size="13"><CopyDocument /></el-icon>&nbsp;Copy link
             </el-button>
             <el-button
               size="small"

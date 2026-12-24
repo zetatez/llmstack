@@ -53,13 +53,12 @@ func buildGatewayURLs(a *app.App, c *gin.Context) []string {
 		hosts = append(hosts, h)
 	}
 
-	// 当前访问使用的地址优先（不展示 localhost）；如果是本机 IP 也原样保留
-	if host != "" && !strings.EqualFold(host, "localhost") {
+	// 当前访问使用的非回环地址（局域网 IP / 域名）优先保留；localhost/127.0.0.1 不作为首选。
+	if host != "" && !isLoopbackHost(host) {
 		addHost(host)
 	}
-	addHost("127.0.0.1")
 
-	// 本机非回环 IPv4 地址（优先保留局域网 IP，忽略 docker/veth 等虚拟网卡）
+	// 本机非回环 IPv4 地址（优先局域网 IP，忽略 docker/veth 等虚拟网卡）
 	if ifaces, err := net.Interfaces(); err == nil {
 		ips := make([]string, 0, 4)
 		for _, iface := range ifaces {
@@ -94,6 +93,9 @@ func buildGatewayURLs(a *app.App, c *gin.Context) []string {
 		}
 	}
 
+	// 回环地址仅作为最后兜底，避免默认展示 127.0.0.1。
+	addHost("127.0.0.1")
+
 	out := make([]string, 0, len(hosts))
 	for _, h := range hosts {
 		hp := h
@@ -103,4 +105,13 @@ func buildGatewayURLs(a *app.App, c *gin.Context) []string {
 		out = append(out, scheme+"://"+hp+path)
 	}
 	return out
+}
+
+func isLoopbackHost(host string) bool {
+	h := strings.ToLower(strings.TrimSpace(strings.Trim(host, "[]")))
+	if h == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(h)
+	return ip != nil && ip.IsLoopback()
 }
