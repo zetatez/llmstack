@@ -26,7 +26,8 @@ export const routes: RouteRecordRaw[] = [
         { path: 'model-routes', name: 'model-routes', component: () => import('../views/ModelRoutesView.vue'), meta: { title: 'Routes', requiresAuth: true } },
         { path: 'tokens', name: 'tokens', component: () => import('../views/TokensView.vue'), meta: { title: 'API Key', requiresAuth: true } },
         { path: 'logs', name: 'logs', component: () => import('../views/LogsView.vue'), meta: { title: 'Logs', requiresAuth: true } },
-        { path: 'settings', name: 'settings', component: () => import('../views/SettingsView.vue'), meta: { title: 'Settings', requiresAuth: true } },
+        { path: 'users', name: 'users', component: () => import('../views/UsersView.vue'), meta: { title: 'Users', requiresAuth: true, adminOnly: true } },
+        { path: 'settings', name: 'settings', component: () => import('../views/SettingsView.vue'), meta: { title: 'Settings', requiresAuth: true, adminOnly: true } },
       ],
     },
     { path: '/:pathMatch(.*)*', redirect: '/dashboard' },
@@ -46,6 +47,10 @@ export function createAuthGuard(): NavigationGuard {
     }
     if (requiresAuth && !auth.isAuthenticated) {
       return { name: 'login', query: { redirect: to.fullPath } }
+    }
+    const adminOnly = to.matched.some((r) => r.meta.adminOnly)
+    if (adminOnly && !auth.isAdmin) {
+      return { name: 'dashboard' }
     }
     return true
   }

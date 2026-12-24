@@ -1,6 +1,6 @@
 {
-  "name": "LLMGate",
-  "short_name": "LLMGate",
+  "name": "LLMStack",
+  "short_name": "LLMStack",
   "description": "Multi-user, OpenAI-compatible LLM gateway.",
   "start_url": "/",
   "display": "standalone",

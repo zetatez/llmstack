@@ -3,6 +3,7 @@ import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { channelsApi, modelRoutesApi } from '../api'
 import type { Channel, ModelRoute } from '../api'
+import { Search } from '@element-plus/icons-vue'
 
 
 const list = ref<ModelRoute[]>([])
@@ -200,7 +201,7 @@ async function deleteCustomGroup(g: { display_name: string; routes: ModelRoute[]
 async function load() {
   loading.value = true
   try {
-    const [rs, chs] = await Promise.all([modelRoutesApi.list(), channelsApi.list()])
+    const [rs, chs] = await Promise.all([modelRoutesApi.list(), channelsApi.listAll()])
     list.value = rs
     channels.value = chs
   } finally { loading.value = false }
@@ -265,14 +266,22 @@ onMounted(load)
 </script>
 
 <template>
-  <div>
+  <div class="routes-view">
+    <div class="view-head">
+      <div class="view-head-main">
+        <div class="view-eyebrow">Routing</div>
+        <h1 class="view-title">Model Routes</h1>
+        <p class="view-sub">Map external model names to upstream channels and models with priority and weight.</p>
+      </div>
+    </div>
+
     <!-- Tab 切换：Synced Routes / Custom Routes -->
     <div class="routes-page">
       <el-card shadow="never" class="route-card">
         <el-tabs v-model="activeTab" class="route-tabs">
           <el-tab-pane label="Synced Routes" name="synced">
             <div class="tab-toolbar">
-              <el-input v-model="search" placeholder="Search model / channel / upstream model" clearable style="width: 260px" class="mr" />
+              <el-input v-model="search" placeholder="Search model / channel / upstream model" clearable :prefix-icon="Search" style="width: 260px" />
               <el-radio-group v-model="statusFilter" size="small">
                 <el-radio-button value="all">All</el-radio-button>
                 <el-radio-button value="active">Active</el-radio-button>
@@ -287,13 +296,14 @@ onMounted(load)
                 size="small"
                 height="100%"
                 row-key="display_name"
+                class="dense-table"
                 :expand-row-keys="expandedKeys"
                 default-sort="{ prop: 'display_name', order: 'ascending' }"
                 @row-click="onRowClick"
               >
                 <el-table-column type="expand">
                   <template #default="{ row }">
-                    <el-table :data="row.routes" size="small" class="inner-table" @row-click.stop>
+                    <el-table :data="row.routes" size="small" class="inner-table dense-table" @row-click.stop>
                       <el-table-column prop="channel_name" label="Channel" min-width="160" />
                       <el-table-column prop="upstream_model" label="Upstream Model" min-width="160" show-overflow-tooltip />
                       <el-table-column prop="priority" label="Priority" width="90" />
@@ -351,16 +361,16 @@ onMounted(load)
 
           <el-tab-pane label="Custom Routes" name="custom">
             <div class="tab-toolbar">
-              <el-input v-model="customSearch" placeholder="Search custom route / channel / upstream model" clearable style="width: 300px" />
+              <el-input v-model="customSearch" placeholder="Search custom route / channel / upstream model" clearable :prefix-icon="Search" style="width: 300px" />
               <div style="flex: 1" />
               <el-button type="primary" size="small" :disabled="!channelOptions.length" @click="openCustomCreate">New Custom Route</el-button>
             </div>
 
             <div class="table-wrap">
-              <el-table v-loading="loading" :data="filteredCustomGroups" size="small" row-key="display_name" height="100%">
+              <el-table v-loading="loading" :data="filteredCustomGroups" size="small" row-key="display_name" height="100%" class="dense-table">
                 <el-table-column type="expand">
                   <template #default="{ row }">
-                    <el-table :data="row.routes" size="small" class="inner-table">
+                    <el-table :data="row.routes" size="small" class="inner-table dense-table">
                       <el-table-column prop="channel_name" label="Channel" min-width="140" />
                       <el-table-column prop="upstream_model" label="Upstream Model" min-width="150" show-overflow-tooltip />
                       <el-table-column prop="priority" label="Priority" width="80" />
@@ -483,23 +493,24 @@ onMounted(load)
 </template>
 
 <style scoped>
-/* 视口锁定：视口减去顶栏(32px)与 .main 上下内边距(2×16px) = 64px */
-.routes-page { display: flex; flex-direction: column; height: calc(100vh - 64px); min-height: 560px; }
-.route-card { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
-.route-card :deep(.el-card__body) { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; padding: 0 10px 8px; }
+.routes-view { display: flex; flex-direction: column; gap: 10px; height: calc(100vh - 60px); min-height: 540px; }
+.routes-page { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+.route-card { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+.route-card :deep(.el-card__body) { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; padding: 0 12px 8px; }
 .route-tabs { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
-.route-tabs :deep(.el-tabs__header) { margin: 0 0 6px; flex-shrink: 0; }
+.route-tabs :deep(.el-tabs__header) { margin: 0 0 6px; padding: 2px 2px 0; flex-shrink: 0; }
 .route-tabs :deep(.el-tabs__content) { flex: 1 1 auto; min-height: 0; }
 .route-tabs :deep(.el-tab-pane) { height: 100%; display: flex; flex-direction: column; }
 /* 表格撑满卡片剩余空间并内部滚动；工具栏/提示/分页保持固定高度 */
 .table-wrap { flex: 1 1 auto; min-height: 0; overflow: hidden; }
-.tab-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; flex-shrink: 0; }
+.tab-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; padding: 0 2px; flex-shrink: 0; }
 .tab-toolbar.end { justify-content: flex-end; }
 
 .route-tabs .el-alert, .route-tabs .pager,
 .route-tabs .tip-line { flex-shrink: 0; }
 /* 窄屏：取消视口锁定，表格固定高度 */
 @media (max-width: 900px) {
+  .routes-view { height: auto; min-height: 0; }
   .routes-page { height: auto; min-height: 0; }
   .table-wrap { flex: 0 0 auto; height: 50vh; overflow: visible; }
 }

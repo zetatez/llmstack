@@ -50,12 +50,12 @@ func (m *SMTP) SendVerificationCode(to, code string, ttl time.Duration) error {
 		return errors.New("SMTP is not configured")
 	}
 	from := m.cfg.From
-	subject := "LLMGATE verification code"
+	subject := "LLMSTACK verification code"
 	minutes := int(ttl.Minutes())
 	if minutes <= 0 {
 		minutes = 10
 	}
-	body := fmt.Sprintf("Your LLMGATE verification code is: %s\r\n\r\n"+
+	body := fmt.Sprintf("Your LLMSTACK verification code is: %s\r\n\r\n"+
 		"It expires in %d minutes. If you did not request this, please ignore this email.\r\n",
 		code, minutes)
 	msg := strings.Join([]string{

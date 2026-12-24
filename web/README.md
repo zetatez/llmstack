@@ -1,6 +1,6 @@
-# llmgate Web 前端
+# llmstack Web 前端
 
-llmgate 管理后台前端（英文界面），基于 Vue 3 + TypeScript + Vite + Element Plus + ECharts。
+llmstack 管理后台前端（英文界面），基于 Vue 3 + TypeScript + Vite + Element Plus + ECharts。
 
 - 页面：Login / Dashboard / Channels / Model Routes / Users / Logs / Settings
 - 开发运行：`npm run dev`（Vite 代理 `/api`、`/v1` 到后端 `:9876`，见 `vite.config.ts`）

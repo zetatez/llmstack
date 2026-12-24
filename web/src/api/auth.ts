@@ -3,6 +3,7 @@ import { authApi } from './client'
 export interface AuthUser {
   id: number
   email: string
+  role?: 'admin' | 'user' | string
 }
 
 export interface AuthCredentials {
@@ -12,14 +13,15 @@ export interface AuthCredentials {
 
 export interface RegisterCredentials extends AuthCredentials {
   code: string
+  invite_code?: string
 }
 
 interface AuthResponse {
   user: AuthUser
 }
 
-export async function sendRegisterCode(email: string): Promise<void> {
-  await authApi.post('/send-code', { email })
+export async function sendRegisterCode(email: string, inviteCode?: string): Promise<void> {
+  await authApi.post('/send-code', inviteCode ? { email, invite_code: inviteCode } : { email })
 }
 
 export async function register(credentials: RegisterCredentials): Promise<AuthUser> {

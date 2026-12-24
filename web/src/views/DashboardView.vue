@@ -330,35 +330,43 @@ onBeforeUnmount(() => {
 
 <template>
   <div v-loading="loading">
-    <!-- 顶行：时间范围 + 刷新 -->
-    <el-card shadow="never" class="toolbar-card">
-      <div class="toolbar">
-        <el-radio-group v-model="days" size="small" @change="load">
+    <!-- 页头：标题 + 时间范围 + 刷新 -->
+    <div class="dash-head">
+      <div>
+        <h1 class="page-title">Overview</h1>
+        <p class="page-sub">Usage, performance and reliability across your gateway.</p>
+      </div>
+      <div class="dash-actions">
+        <el-radio-group v-model="days" @change="load">
           <el-radio-button :value="1">Today</el-radio-button>
           <el-radio-button :value="7">7 days</el-radio-button>
           <el-radio-button :value="30">30 days</el-radio-button>
         </el-radio-group>
-        <el-button size="small" text :loading="loading" @click="load"><el-icon :size="15"><Refresh /></el-icon>&nbsp;Refresh</el-button>
-        <div class="spacer" />
-        <div class="gateway">
-          <span class="gl">Gateway</span>
-          <code>{{ gatewayBase }}</code>
-          <el-button link type="primary" size="small" @click="copyGatewayBase"><el-icon :size="14"><CopyDocument /></el-icon>&nbsp;{{ copied === 'gw' ? 'copied' : 'copy' }}</el-button>
-        </div>
+        <el-button :loading="loading" @click="load"><el-icon :size="15"><Refresh /></el-icon>&nbsp;Refresh</el-button>
       </div>
-    </el-card>
+    </div>
+
+    <!-- Gateway endpoint -->
+    <div class="gateway-bar">
+      <span class="gl">Gateway endpoint</span>
+      <code>{{ gatewayBase }}</code>
+      <el-button link type="primary" size="small" @click="copyGatewayBase">
+        <el-icon :size="14"><CopyDocument /></el-icon>&nbsp;{{ copied === 'gw' ? 'Copied' : 'Copy' }}
+      </el-button>
+    </div>
 
     <!-- 统计卡（区间） -->
-    <el-row :gutter="14" class="mt">
+    <el-row :gutter="16" class="mt-stats">
       <el-col v-for="s in stats" :key="s.label" :xs="12" :sm="8" :md="8" :lg="4">
         <el-card shadow="never" class="stat-card">
           <div class="stat-row">
             <div class="stat-icon" :style="{ background: s.bg, color: s.color }">
-              <el-icon :size="14"><component :is="s.icon" /></el-icon>
+              <el-icon :size="18"><component :is="s.icon" /></el-icon>
             </div>
             <div class="stat-meta">
+              <div class="stat-label">{{ s.label }}</div>
               <div class="stat-num">{{ s.value }}</div>
-              <div class="stat-label">{{ s.label }} · <span class="stat-today">{{ s.today }}</span></div>
+              <div class="stat-today">{{ s.today }}</div>
             </div>
           </div>
         </el-card>
@@ -366,15 +374,16 @@ onBeforeUnmount(() => {
     </el-row>
 
     <!-- 图表并排：按小时 + 用量趋势 -->
-    <el-row :gutter="14" class="mt">
+    <el-row :gutter="16" class="mt-row">
       <el-col :xs="24" :lg="10">
         <el-card shadow="never" class="chart-card">
           <template #header>
             <div class="head">
-              <span>Hourly tokens (last 24h)</span>
+              <span>Hourly tokens</span>
+              <span class="week-sum">last 24h</span>
             </div>
           </template>
-          <div ref="hourEl" style="height: 140px"></div>
+          <div ref="hourEl" class="chart-box"></div>
         </el-card>
       </el-col>
       <el-col :xs="24" :lg="14">
@@ -386,15 +395,15 @@ onBeforeUnmount(() => {
             </div>
           </template>
           <template v-if="!weekEmpty">
-            <div ref="chartEl" style="height: 140px"></div>
+            <div ref="chartEl" class="chart-box"></div>
           </template>
-          <el-empty v-else description="No usage in the selected period" :image-size="60" />
+          <el-empty v-else description="No usage in the selected period" :image-size="64" />
         </el-card>
       </el-col>
     </el-row>
 
     <!-- 排名 + 厂商占比 -->
-    <el-row :gutter="14" class="mt">
+    <el-row :gutter="16" class="mt-row">
       <el-col :xs="24" :lg="14">
         <el-card shadow="never" class="chart-card">
           <template #header>
@@ -424,7 +433,7 @@ onBeforeUnmount(() => {
                 </div>
               </div>
               <template v-if="moreModelRanks.length">
-                <div class="rank-divider">more models</div>
+                <div class="rank-divider">More models</div>
                 <div v-for="(m, i) in moreModelRanks" :key="m.model" class="rank-item">
                   <span class="rank-no">{{ i + 9 }}</span>
                   <div class="rank-body">
@@ -445,7 +454,7 @@ onBeforeUnmount(() => {
               </template>
             </div>
           </template>
-          <el-empty v-else description="No model usage yet" :image-size="50" />
+          <el-empty v-else description="No model usage yet" :image-size="54" />
         </el-card>
       </el-col>
       <el-col :xs="24" :lg="10">
@@ -460,15 +469,15 @@ onBeforeUnmount(() => {
             </div>
           </template>
           <template v-if="sharePoints.length">
-            <div ref="shareEl" style="height: 180px"></div>
+            <div ref="shareEl" class="chart-box"></div>
           </template>
-          <el-empty v-else description="No usage yet" :image-size="60" />
+          <el-empty v-else description="No usage yet" :image-size="64" />
         </el-card>
       </el-col>
     </el-row>
 
     <!-- 底部：最近失败 -->
-    <el-row :gutter="14" class="mt">
+    <el-row :gutter="16" class="mt-row">
       <el-col :span="24">
         <el-card shadow="never">
           <template #header>
@@ -480,7 +489,7 @@ onBeforeUnmount(() => {
               </div>
             </div>
           </template>
-          <el-table :data="payload?.failures ?? []" size="small" max-height="150">
+          <el-table :data="payload?.failures ?? []" size="small" max-height="170">
             <el-table-column label="Time" width="96">
               <template #default="{ row }">{{ fmtShort(row.created_at) }}</template>
             </el-table-column>
@@ -489,7 +498,7 @@ onBeforeUnmount(() => {
               <template #default="{ row }"><span class="dim err">{{ row.error_code || row.status }}</span></template>
             </el-table-column>
           </el-table>
-          <el-empty v-if="!payload?.failures?.length" description="No failures lately" :image-size="50" />
+          <el-empty v-if="!payload?.failures?.length" description="No failures lately" :image-size="52" />
         </el-card>
       </el-col>
     </el-row>
@@ -497,64 +506,95 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.chart-card { height: 100%; }
-.chart-card :deep(.el-card__body) { padding: 6px 10px 2px; }
-.toolbar-card {
-  background: transparent;
-  border: none;
-  box-shadow: none;
-  padding: 0;
+.dash-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 14px;
+  margin-bottom: 14px;
 }
-/* 工具栏卡片不要 body 内边距，避免顶部多出一行空白 */
-.toolbar-card :deep(.el-card__body) { padding: 0; }
-.toolbar {
+.page-title {
+  margin: 0;
+  font-size: 21px;
+  font-weight: 720;
+  letter-spacing: -0.02em;
+  color: var(--ll-ink);
+}
+.page-sub {
+  margin: 4px 0 0;
+  font-size: 12px;
+  color: var(--ll-muted);
+}
+.dash-actions {
   display: flex;
   align-items: center;
   gap: 10px;
   flex-wrap: wrap;
 }
-.spacer {
-  flex: 1;
-}
-.gateway {
+.gateway-bar {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 14px;
+  border: 1px solid var(--ll-border);
+  border-radius: 12px;
+  background: #ffffff;
+  box-shadow: var(--ll-shadow-sm);
 }
-.gateway .gl {
+.gateway-bar .gl {
   font-size: 11.5px;
-  color: var(--ll-muted);
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--ll-subtle);
 }
-.gateway code {
+.gateway-bar code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   background: var(--ll-soft);
-  border-radius: 6px;
-  padding: 2px 10px;
-  color: var(--el-color-primary);
+  border-radius: 7px;
+  padding: 4px 10px;
+  color: var(--ll-primary);
   font-size: 12px;
-  max-width: 260px;
+  max-width: 440px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.mt-stats {
+  margin-top: 16px;
+}
+.mt-row {
+  margin-top: 16px;
+}
+.chart-card {
+  height: 100%;
+}
+.chart-card :deep(.el-card__body) {
+  padding: 10px 16px 10px;
+}
+.chart-box {
+  height: 190px;
+  width: 100%;
+}
 .stat-card {
   height: 100%;
-  margin-bottom: 6px;
 }
-/* 扁平 KPI：收紧卡片内边距；数值与 today 固定两行，避免宽度不同导致高度参差 */
 .stat-card :deep(.el-card__body) {
-  padding: 6px 10px;
+  padding: 16px 18px;
   height: 100%;
 }
 .stat-row {
   display: flex;
-  align-items: center;
-  gap: 8px;
+  align-items: flex-start;
+  gap: 12px;
   min-width: 0;
 }
 .stat-icon {
-  width: 26px;
-  height: 26px;
-  border-radius: 8px;
+  width: 38px;
+  height: 38px;
+  border-radius: 11px;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -564,28 +604,37 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  gap: 1px;
+  gap: 2px;
   min-width: 0;
   overflow: hidden;
 }
 .stat-num {
-  font-size: 19px;
-  font-weight: 700;
+  font-size: 24px;
+  font-weight: 720;
+  letter-spacing: -0.02em;
   color: var(--ll-ink);
-  line-height: 1.1;
+  line-height: 1.15;
   white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 .stat-label {
   color: var(--ll-muted);
-  font-size: 11.5px;
-  line-height: 1.1;
+  font-size: 12px;
+  font-weight: 550;
+  line-height: 1.2;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
   max-width: 100%;
 }
 .stat-today {
-  color: var(--ll-muted);
+  color: var(--ll-subtle);
+  font-size: 11.5px;
+  line-height: 1.2;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
 }
 .head {
   display: flex;
@@ -596,34 +645,41 @@ onBeforeUnmount(() => {
 }
 .week-sum {
   font-size: 11.5px;
-  color: var(--ll-muted);
+  color: var(--ll-subtle);
+  font-weight: 500;
 }
 .rank-item {
   display: flex;
   align-items: flex-start;
-  gap: 8px;
-  padding: 3px 0;
+  gap: 10px;
+  padding: 6px 0;
 }
 /* 固定最大高度，超出时卡片内部滚动 */
 .rank-scroll {
-  max-height: 200px;
+  max-height: 250px;
   overflow-y: auto;
   overscroll-behavior: contain;
+  padding-right: 4px;
 }
 .rank-divider {
-  margin: 6px 0 2px;
-  padding-top: 6px;
+  margin: 8px 0 4px;
+  padding-top: 8px;
   border-top: 1px solid var(--ll-border);
   font-size: 10.5px;
-  color: var(--ll-muted);
+  font-weight: 650;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--ll-subtle);
 }
 .rank-no {
-  width: 20px;
+  width: 22px;
   text-align: right;
-  font-size: 11.5px;
-  color: var(--ll-muted);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ll-subtle);
   padding-top: 2px;
   flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
 }
 .rank-body {
   flex: 1;
@@ -632,11 +688,12 @@ onBeforeUnmount(() => {
 .rank-head {
   display: flex;
   align-items: center;
-  gap: 8px;
-  font-size: 12px;
+  gap: 9px;
+  font-size: 12.5px;
 }
 .model-name {
   color: var(--ll-ink);
+  font-weight: 550;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -646,9 +703,9 @@ onBeforeUnmount(() => {
 .vendor {
   font-size: 10.5px;
   color: var(--ll-muted);
-  border: 1px solid var(--ll-soft);
-  border-radius: 4px;
-  padding: 0 5px;
+  background: var(--ll-soft);
+  border-radius: 6px;
+  padding: 1px 6px;
   white-space: nowrap;
 }
 .rank-val {
@@ -669,34 +726,34 @@ onBeforeUnmount(() => {
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
-.change.up { color: #6f9a86; }
-.change.down { color: #c9808a; }
-.change.new { color: var(--el-color-primary); }
+.change.up { color: #2e9b7a; }
+.change.down { color: #d14b57; }
+.change.new { color: var(--ll-primary); }
 .bar {
-  height: 5px;
-  border-radius: 3px;
+  height: 6px;
+  border-radius: 999px;
   background: var(--ll-soft);
-  margin-top: 3px;
+  margin-top: 5px;
   overflow: hidden;
 }
 .bar-inner {
   height: 100%;
-  border-radius: 3px;
+  border-radius: 999px;
   transition: width .3s ease;
 }
 .mt {
-  margin-top: 8px;
+  margin-top: 12px;
 }
 .ml {
-  margin-left: 6px;
+  margin-left: 8px;
 }
 .err {
-  color: #c9808a;
+  color: #d14b57;
   font-weight: 600;
 }
 .dim {
   font-weight: normal;
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--ll-muted);
 }
 @media (max-width: 640px) {
@@ -704,8 +761,11 @@ onBeforeUnmount(() => {
   .stat-label {
     white-space: normal;
   }
-  .gateway code {
-    max-width: 180px;
+  .gateway-bar code {
+    max-width: 200px;
+  }
+  .dash-head {
+    align-items: flex-start;
   }
 }
 </style>

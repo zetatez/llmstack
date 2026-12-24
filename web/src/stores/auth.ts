@@ -10,6 +10,7 @@ export const useAuthStore = defineStore('auth', () => {
   let restorePromise: Promise<void> | null = null
 
   const isAuthenticated = computed(() => user.value !== null)
+  const isAdmin = computed(() => user.value?.role === 'admin')
   const loading = computed(() => restoring.value || signingOut.value)
 
   async function restore(): Promise<void> {
@@ -44,8 +45,9 @@ export const useAuthStore = defineStore('auth', () => {
     return next
   }
 
-  async function requestCode(email: string): Promise<void> {
-    await sendRegisterCode(email)
+  async function requestCode(email: string, inviteCode?: string): Promise<void> {
+    if (inviteCode) await sendRegisterCode(email, inviteCode)
+    else await sendRegisterCode(email)
   }
 
   async function signOut(): Promise<void> {
@@ -68,5 +70,5 @@ export const useAuthStore = defineStore('auth', () => {
     restorePromise = null
   }
 
-  return { user, initialized, restoring, signingOut, loading, isAuthenticated, restore, signIn, signUp, requestCode, signOut, reset }
+  return { user, initialized, restoring, signingOut, loading, isAuthenticated, isAdmin, restore, signIn, signUp, requestCode, signOut, reset }
 })

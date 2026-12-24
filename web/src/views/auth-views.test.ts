@@ -124,24 +124,30 @@ describe('LoginView', () => {
 })
 
 describe('RegisterView', () => {
-  it('sends a verification code and registers a new user', async () => {
+  it('sends a verification code and registers a new user with an invite code', async () => {
     authMocks.sendRegisterCode.mockResolvedValue(undefined)
     authMocks.register.mockResolvedValue({ id: 2, email: 'new@example.com' })
-    const router = await makeRouter('/register')
+    const router = await makeRouter('/register?invite=INVITE-1')
     const wrapper = mount(RegisterView, { global: { plugins: [router] } })
 
     expect(wrapper.find('input[type="password"]').exists()).toBe(true)
+    expect((wrapper.findAll('input')[1].element as HTMLInputElement).value).toBe('INVITE-1')
     await setInput(wrapper, 0, ' new@example.com ')
     await wrapper.findAll('button')[0].trigger('click')
     await flushPromises()
-    expect(authMocks.sendRegisterCode).toHaveBeenCalledWith('new@example.com')
+    expect(authMocks.sendRegisterCode).toHaveBeenCalledWith('new@example.com', 'INVITE-1')
 
-    await setInput(wrapper, 1, '123456')
-    await setInput(wrapper, 2, 'password123')
+    await setInput(wrapper, 2, '123456')
+    await setInput(wrapper, 3, 'password123')
     await wrapper.find('form').trigger('submit')
     await flushPromises()
 
-    expect(authMocks.register).toHaveBeenCalledWith({ email: 'new@example.com', password: 'password123', code: '123456' })
+    expect(authMocks.register).toHaveBeenCalledWith({
+      email: 'new@example.com',
+      password: 'password123',
+      code: '123456',
+      invite_code: 'INVITE-1',
+    })
     expect(useAuthStore().isAuthenticated).toBe(true)
     expect(router.currentRoute.value.path).toBe('/dashboard')
   })
@@ -152,8 +158,9 @@ describe('RegisterView', () => {
     const wrapper = mount(RegisterView, { global: { plugins: [router] } })
 
     await setInput(wrapper, 0, 'dup@example.com')
-    await setInput(wrapper, 1, '123456')
-    await setInput(wrapper, 2, 'password123')
+    await setInput(wrapper, 1, 'INVITE-2')
+    await setInput(wrapper, 2, '123456')
+    await setInput(wrapper, 3, 'password123')
     await wrapper.find('form').trigger('submit')
     await flushPromises()
 
@@ -167,8 +174,9 @@ describe('RegisterView', () => {
     const wrapper = mount(RegisterView, { global: { plugins: [router] } })
 
     await setInput(wrapper, 0, 'new@example.com')
-    await setInput(wrapper, 1, '123456')
-    await setInput(wrapper, 2, 'password123')
+    await setInput(wrapper, 1, 'INVITE-3')
+    await setInput(wrapper, 2, '123456')
+    await setInput(wrapper, 3, 'password123')
     await wrapper.find('form').trigger('submit')
     await flushPromises()
 

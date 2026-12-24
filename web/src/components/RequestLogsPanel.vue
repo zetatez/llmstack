@@ -3,15 +3,19 @@ import { computed, onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { channelsApi, logsApi } from '../api'
 import type { RequestLog } from '../api'
+import { useAuthStore } from '../stores/auth'
 
 const props = defineProps<{
   compact?: boolean
   dense?: boolean
   fill?: boolean
+  bare?: boolean
 }>()
+const auth = useAuthStore()
 const compact = computed(() => !!props.compact)
 const dense = computed(() => !!props.dense)
 const fill = computed(() => !!props.fill)
+const bare = computed(() => !!props.bare)
 
 const list = ref<RequestLog[]>([])
 const loading = ref(false)
@@ -89,7 +93,7 @@ async function load() {
 
 async function loadFilters() {
   try {
-    channels.value = await channelsApi.list()
+    channels.value = await channelsApi.listAll()
   } catch {
     /* filters are optional */
   }
@@ -125,13 +129,14 @@ onMounted(async () => {
 </script>
 
 <template>
-  <el-card shadow="never" class="logs-panel" :class="{ compact, dense, fill }">
-    <template #header>
+  <el-card shadow="never" class="logs-panel" :class="{ compact, dense, fill, bare }">
+    <template v-if="!bare" #header>
       <div v-if="compact" class="panel-head">
         <div class="panel-title">
           Recent requests<span v-if="list.length" class="panel-count"> · latest {{ list.length }}</span>
         </div>
         <el-button
+          v-if="auth.isAdmin"
           link
           type="primary"
           size="small"
@@ -168,7 +173,7 @@ onMounted(async () => {
         />
         <el-button type="primary" @click="search">Search</el-button>
         <el-button @click="resetFilters">Reset</el-button>
-        <el-button size="small" :loading="clearing" :disabled="clearing" @click="clearCooldowns">
+        <el-button v-if="auth.isAdmin" size="small" :loading="clearing" :disabled="clearing" @click="clearCooldowns">
           {{ clearing ? 'Clearing…' : 'Clear cooldowns' }}
         </el-button>
         <el-select v-model="size" style="width: 120px" @change="onSizeChange">
@@ -280,32 +285,36 @@ onMounted(async () => {
 .dim {
   color: var(--ll-muted);
 }
-/* 密集模式（Channels 页右栏）：小字号 + 紧行距，尽量多显示字段 */
+/* 密集模式（Channels 页底部）：紧凑但保持可读性 */
 .logs-panel.dense :deep(.el-card__header) {
-  padding: 6px 8px;
+  padding: 8px 12px;
 }
 .logs-panel.dense .panel-title {
-  font-size: 10.5px;
+  font-size: 12px;
   margin-bottom: 0;
 }
 .logs-panel.dense :deep(.el-table) {
-  font-size: 10px;
+  font-size: 11.5px;
 }
 .logs-panel.dense :deep(.el-table .cell) {
-  line-height: 1.25;
-  padding: 0 4px;
+  line-height: 1.35;
+  padding: 0 8px;
 }
 .logs-panel.dense :deep(.el-table .el-table__cell) {
-  padding: 2px 4px;
+  padding: 5px 6px;
+}
+.logs-panel.dense :deep(.el-table__header .el-table__cell) {
+  padding: 8px 6px;
+  height: 38px;
 }
 .logs-panel.dense :deep(.el-tag) {
-  font-size: 8.5px;
-  height: 16px;
-  padding: 0 3px;
+  font-size: 10px;
+  height: 19px;
+  padding: 0 6px;
 }
 .logs-panel.dense .error-cell {
-  font-size: 10px;
-  line-height: 1.25;
+  font-size: 11px;
+  line-height: 1.35;
 }
 /* 填充模式：卡片占满外部固定高度，表格撑满剩余空间并内部滚动 */
 .logs-panel.fill {
@@ -315,12 +324,17 @@ onMounted(async () => {
   display: flex;
   flex-direction: column;
 }
+.logs-panel.bare {
+  border: none;
+  border-radius: 0;
+  box-shadow: none;
+}
 .logs-panel.fill :deep(.el-card__body) {
   flex: 1 1 auto;
   min-height: 0;
   display: flex;
   flex-direction: column;
-  padding: 6px 8px;
+  padding: 0;
 }
 .logs-panel.fill :deep(.el-table) {
   flex: 1 1 auto;

@@ -61,9 +61,25 @@ describe('auth route guard', () => {
 
     await router.push('/dashboard')
     await router.push('/channels')
-    await router.push('/settings')
+    await router.push('/logs')
 
     expect(authMocks.fetchMe).toHaveBeenCalledTimes(1)
+    expect(router.currentRoute.value.name).toBe('logs')
+  })
+})
+
+describe('admin-only routes', () => {
+  it('redirects normal users from /settings to dashboard', async () => {
+    authMocks.fetchMe.mockResolvedValue({ id: 1, email: 'u@example.com', role: 'user' })
+    const router = makeRouter()
+    await router.push('/settings')
+    expect(router.currentRoute.value.name).toBe('dashboard')
+  })
+
+  it('allows admin account to access /settings', async () => {
+    authMocks.fetchMe.mockResolvedValue({ id: 1, email: 'admin', role: 'admin' })
+    const router = makeRouter()
+    await router.push('/settings')
     expect(router.currentRoute.value.name).toBe('settings')
   })
 })

@@ -1,4 +1,4 @@
-# LLMGATE
+# LLMSTACK
 
 A single-user (admin-only), OpenAI-compatible gateway that routes all traffic through a shared pool of upstream API keys. Go + SQLite, single container, embedded admin UI.
 
