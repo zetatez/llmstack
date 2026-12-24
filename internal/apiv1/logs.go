@@ -217,6 +217,9 @@ var settingsCatalog = []settingDef{
 	{classification: "Failover", key: "circuit_probe_backoff_s", description: "Probe: backoff (seconds) after a failed recovery probe of a cooled-down channel", def: "10", mutable: true},
 	{classification: "Rate limit", key: "rate_limit_qps", description: "Per-user gateway requests per second (0 = disabled)", def: "0", mutable: true},
 	{classification: "Rate limit", key: "rate_limit_concurrency", description: "Per-user max concurrent in-flight gateway requests (0 = disabled)", def: "0", mutable: true},
+	{classification: "Registration", key: "registration_enabled", description: "Allow public email signup (1 = enabled, 0 = disabled)", def: "1", mutable: true},
+	{classification: "Registration", key: "registration_email_domains", description: "Comma-separated allowed email domains for signup (empty = any; subdomains included)", def: "", mutable: true},
+	{classification: "Registration", key: "registration_invite_required", description: "Require a valid invite code to sign up (1 = enabled, 0 = disabled)", def: "1", mutable: true},
 }
 
 func getSettings(a *app.App) gin.HandlerFunc {

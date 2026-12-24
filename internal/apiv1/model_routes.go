@@ -116,7 +116,7 @@ func createModelRoute(a *app.App) gin.HandlerFunc {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
-		a.InvalidateRouteCache()
+		a.InvalidateCandidateCacheForUser(r.UserID)
 		c.JSON(http.StatusOK, gin.H{"data": gin.H{"id": id}})
 	}
 }
@@ -179,7 +179,7 @@ func updateModelRoute(a *app.App) gin.HandlerFunc {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
-		a.InvalidateRouteCache()
+		a.InvalidateCandidateCacheForUser(cur.UserID)
 		// 回显时补渠道启用状态（用于计算 effective_enabled）
 		chEnabled := 0
 		if ch, err := store.GetChannelForUser(a.DB, cur.ChannelID, currentOwnerID(c)); err == nil && ch != nil {
@@ -203,7 +203,7 @@ func deleteModelRoute(a *app.App) gin.HandlerFunc {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
-		a.InvalidateRouteCache()
+		a.InvalidateCandidateCacheForUser(currentOwnerID(c))
 		c.JSON(http.StatusOK, gin.H{"data": "deleted"})
 	}
 }

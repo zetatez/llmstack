@@ -1,16 +1,36 @@
 package app
 
 import (
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 )
 
-// 路由/渠道 Key 缓存的键前缀。Router 写入，管理端改动后按前缀失效。
+// 路由/渠道 Key 缓存的键前缀。Router 写入，管理端改动后按 owner 精准失效，
+// 避免一个用户改配置导致所有用户的候选缓存被清空（多用户噪声邻居）。
 const (
 	CacheKeyCandidatePrefix   = "cand:"
 	CacheKeyChannelKeysPrefix = "keys:"
 )
+
+// CandidateCacheKey 返回某用户+模型的候选缓存键。
+func CandidateCacheKey(ownerID int64, displayModel string) string {
+	return CacheKeyCandidatePrefix + strconv.FormatInt(ownerID, 10) + ":" + displayModel
+}
+
+// ChannelKeysCacheKey 返回某用户+渠道的 Key 池缓存键。
+func ChannelKeysCacheKey(ownerID, channelID int64) string {
+	return CacheKeyChannelKeysPrefix + strconv.FormatInt(ownerID, 10) + ":" + strconv.FormatInt(channelID, 10)
+}
+
+func candidateOwnerPrefix(ownerID int64) string {
+	return CacheKeyCandidatePrefix + strconv.FormatInt(ownerID, 10) + ":"
+}
+
+func channelKeysOwnerPrefix(ownerID int64) string {
+	return CacheKeyChannelKeysPrefix + strconv.FormatInt(ownerID, 10) + ":"
+}
 
 type ttlEntry struct {
 	value   any
@@ -51,6 +71,12 @@ func (c *ttlCache) set(key string, value any, ttl time.Duration) {
 	c.entries[key] = ttlEntry{value: value, expires: time.Now().Add(ttl)}
 }
 
+func (c *ttlCache) delete(key string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.entries, key)
+}
+
 func (c *ttlCache) deletePrefix(prefix string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -69,9 +95,25 @@ func (a *App) CacheSet(key string, value any, ttl time.Duration) {
 	a.routeCache.set(key, value, ttl)
 }
 
-// InvalidateRouteCache 清空模型候选与渠道 Key 缓存。
-// 管理端新增/修改/删除渠道、路由或 Key 后调用，令配置改动立即生效。
+// InvalidateRouteCache 清空全部用户的模型候选与渠道 Key 缓存。
+// 用于后台同步等影响范围未知的变更；单用户/单渠道变更应使用下面的精准失效。
 func (a *App) InvalidateRouteCache() {
 	a.routeCache.deletePrefix(CacheKeyCandidatePrefix)
 	a.routeCache.deletePrefix(CacheKeyChannelKeysPrefix)
+}
+
+// InvalidateCandidateCacheForUser 只失效某用户的模型候选缓存（路由/渠道启停、优先级变更）。
+func (a *App) InvalidateCandidateCacheForUser(ownerID int64) {
+	a.routeCache.deletePrefix(candidateOwnerPrefix(ownerID))
+}
+
+// InvalidateChannelKeyCache 只失效某用户某渠道的 Key 池缓存（Key 增删改、启停、权重变更）。
+func (a *App) InvalidateChannelKeyCache(ownerID, channelID int64) {
+	a.routeCache.delete(ChannelKeysCacheKey(ownerID, channelID))
+}
+
+// InvalidateRouteCacheForOwner 失效某用户的候选与 Key 缓存（渠道删除等同时影响两者时使用）。
+func (a *App) InvalidateRouteCacheForOwner(ownerID int64) {
+	a.routeCache.deletePrefix(candidateOwnerPrefix(ownerID))
+	a.routeCache.deletePrefix(channelKeysOwnerPrefix(ownerID))
 }

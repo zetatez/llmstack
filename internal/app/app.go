@@ -187,15 +187,12 @@ func (a *App) GetSetting(key string) (string, error) {
 
 // FirstEnabledKey 返回渠道第一个启用 Key 的明文（连通性测试/拉取模型/探活共用）。
 func (a *App) FirstEnabledKey(channelID int64) (string, error) {
-	keys, err := store.ListChannelKeys(a.DB, channelID)
+	keys, err := store.ListEnabledChannelKeys(a.DB, channelID)
 	if err != nil {
 		return "", err
 	}
 	for _, k := range keys {
-		if k.Enabled != 1 {
-			continue
-		}
-		plain, err := a.Secret.Decrypt(k.APIKeyEnc)
+		plain, err := a.Secret.PlainChannelKey(k.APIKeyEnc, k.AKEnc)
 		if err == nil && plain != "" {
 			return plain, nil
 		}

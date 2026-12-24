@@ -40,7 +40,7 @@ func RegisterChannelRoutes(g *gin.RouterGroup, a *app.App, pens ...*router.Penal
 	g.GET("/:id/keys", listKeys(a))
 	g.POST("/:id/keys", addKeys(a))
 	g.PUT("/keys/:keyID", updateKey(a, pen))
-	g.DELETE("/keys/:keyID", deleteKey(a))
+	g.DELETE("/keys/:keyID", deleteKey(a, pen))
 }
 
 type channelBody struct {
@@ -93,16 +93,26 @@ type channelCount struct {
 	routeCount int
 }
 
-func channelCounts(db *sql.DB, ownerID int64) (map[int64]channelCount, error) {
+func channelCounts(db *sql.DB, ownerID int64, channelIDs []int64) (map[int64]channelCount, error) {
 	out := map[int64]channelCount{}
+	if len(channelIDs) == 0 {
+		return out, nil
+	}
+	// 只统计当前页渠道的 Key/路由数量，避免随用户历史渠道总量线性增长。
+	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(channelIDs)), ",")
+	idArgs := make([]any, 0, len(channelIDs)+1)
+	idArgs = append(idArgs, ownerID)
+	for _, id := range channelIDs {
+		idArgs = append(idArgs, id)
+	}
 	for _, q := range []struct {
 		sql string
 		set func(*channelCount, int)
 	}{
-		{`SELECT channel_id, COUNT(*) FROM channel_keys WHERE user_id=? GROUP BY channel_id`, func(c *channelCount, n int) { c.keyCount = n }},
-		{`SELECT channel_id, COUNT(*) FROM model_routes WHERE user_id=? GROUP BY channel_id`, func(c *channelCount, n int) { c.routeCount = n }},
+		{`SELECT channel_id, COUNT(*) FROM channel_keys WHERE user_id=? AND channel_id IN (` + placeholders + `) GROUP BY channel_id`, func(c *channelCount, n int) { c.keyCount = n }},
+		{`SELECT channel_id, COUNT(*) FROM model_routes WHERE user_id=? AND channel_id IN (` + placeholders + `) GROUP BY channel_id`, func(c *channelCount, n int) { c.routeCount = n }},
 	} {
-		rows, err := db.Query(q.sql, ownerID)
+		rows, err := db.Query(q.sql, idArgs...)
 		if err != nil {
 			return nil, err
 		}
@@ -124,19 +134,27 @@ func channelCounts(db *sql.DB, ownerID int64) (map[int64]channelCount, error) {
 
 func listChannels(a *app.App) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		list, err := store.ListChannelsByUser(a.DB, currentOwnerID(c))
+		page, size := parsePagination(c, 100, 500)
+		owner := currentOwnerID(c)
+		list, total, err := store.ListChannelsByUserPage(a.DB, store.ChannelFilter{
+			UserID: owner, Query: strings.TrimSpace(c.Query("q")), Limit: size, Offset: (page - 1) * size,
+		})
 		if err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
-		if counts, err := channelCounts(a.DB, currentOwnerID(c)); err == nil {
+		ids := make([]int64, 0, len(list))
+		for _, ch := range list {
+			ids = append(ids, ch.ID)
+		}
+		if counts, err := channelCounts(a.DB, owner, ids); err == nil {
 			for _, ch := range list {
 				if n, ok := counts[ch.ID]; ok {
 					ch.KeyCount, ch.RouteCount = n.keyCount, n.routeCount
 				}
 			}
 		}
-		c.JSON(http.StatusOK, gin.H{"data": list})
+		c.JSON(http.StatusOK, gin.H{"data": list, "total": total, "page": page, "page_size": size})
 	}
 }
 
@@ -176,7 +194,7 @@ func createChannel(a *app.App) gin.HandlerFunc {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
-		a.InvalidateRouteCache()
+		a.InvalidateCandidateCacheForUser(ch.UserID)
 		// 创建渠道时随 body 提交的 Key 一并加密保存（单次绑定，避免二次读流）
 		if len(b.Keys) > 0 {
 			entries, err := parseKeyEntries(b.Keys)
@@ -269,7 +287,7 @@ func updateChannel(a *app.App) gin.HandlerFunc {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
-		a.InvalidateRouteCache()
+		a.InvalidateCandidateCacheForUser(cur.UserID)
 		c.JSON(http.StatusOK, gin.H{"data": cur})
 	}
 }
@@ -288,7 +306,7 @@ func deleteChannel(a *app.App) gin.HandlerFunc {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
-		a.InvalidateRouteCache()
+		a.InvalidateRouteCacheForOwner(currentOwnerID(c))
 		c.JSON(http.StatusOK, gin.H{"data": "deleted"})
 	}
 }
@@ -459,10 +477,11 @@ type keyView struct {
 
 func toKeyView(a *app.App, k *models.ChannelKey) keyView {
 	v := keyView{ID: k.ID, ChannelID: k.ChannelID, Name: k.Name, Source: k.Source, Remark: k.Remark,
-		Masked: "sk-****", KeyTail: a.KeyTail(k.APIKeyEnc), Enabled: k.Enabled, Weight: k.Weight, LastUsedAt: k.LastUsedAt}
-	// 列表直接给出 AK/SK 的掩码，界面无需再为展示去拉明文，
-	// 避免"复制 SK 后 AK 变成 —"这类因按需加载导致的显示跳变。
+		Masked: "sk-****", Enabled: k.Enabled, Weight: k.Weight, LastUsedAt: k.LastUsedAt}
+	// 列表直接给出 AK/SK 的掩码与尾号，界面无需再为展示去拉明文；
+	// 单次解密同时得到 AK/SK，避免每行重复解密（大量 Key 时显著降低 CPU）。
 	if parts, err := decryptKeySecret(a, k); err == nil {
+		v.KeyTail = tailOf(parts.SK)
 		v.HasAK = parts.AK != ""
 		v.AKMasked = maskSecret(parts.AK)
 		v.SKMasked = maskSecret(parts.SK)
@@ -487,7 +506,17 @@ func listKeys(a *app.App) gin.HandlerFunc {
 		}
 		// 渠道启用状态用于计算 Key 的"有效状态"（不修改 Key 存储值）
 		channelEnabled := ch.Enabled
-		keys, err := store.ListChannelKeysByUser(a.DB, id, currentOwnerID(c))
+		owner := currentOwnerID(c)
+		page, size := parsePagination(c, 50, 500)
+		keys, total, err := store.ListChannelKeysPage(a.DB, store.ChannelKeyFilter{
+			ChannelID: id, UserID: owner, Query: strings.TrimSpace(c.Query("q")),
+			Status: c.Query("status"), Limit: size, Offset: (page - 1) * size,
+		})
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			return
+		}
+		statsTotal, statsEnabled, err := store.ChannelKeyStats(a.DB, id, owner)
 		if err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
@@ -500,7 +529,8 @@ func listKeys(a *app.App) gin.HandlerFunc {
 			}
 			out = append(out, v)
 		}
-		c.JSON(http.StatusOK, gin.H{"data": out})
+		c.JSON(http.StatusOK, gin.H{"data": out, "total": total, "page": page, "page_size": size,
+			"stats": gin.H{"total": statsTotal, "enabled": statsEnabled}})
 	}
 }
 
@@ -621,7 +651,7 @@ func encryptAndAddKeyItems(a *app.App, channelID, ownerID int64, entries []keyEn
 	if err := store.AddChannelKeys(a.DB, channelID, items); err != nil {
 		return err
 	}
-	a.InvalidateRouteCache()
+	a.InvalidateChannelKeyCache(ownerID, channelID)
 	return nil
 }
 
@@ -672,7 +702,7 @@ func updateKey(a *app.App, pen *router.Penalizer) gin.HandlerFunc {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
-		a.InvalidateRouteCache()
+		a.InvalidateChannelKeyCache(currentOwnerID(c), cur.ChannelID)
 		if newSK, newAK, changed, err := updatedSecret(a, cur, b.Key, b.AK, b.SK); err != nil {
 			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 			return
@@ -705,10 +735,19 @@ func updateKey(a *app.App, pen *router.Penalizer) gin.HandlerFunc {
 	}
 }
 
-func deleteKey(a *app.App) gin.HandlerFunc {
+func deleteKey(a *app.App, pen *router.Penalizer) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		id, ok := parseID(c, "keyID")
 		if !ok {
+			return
+		}
+		cur, err := store.GetChannelKeyForUser(a.DB, id, currentOwnerID(c))
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			return
+		}
+		if cur == nil {
+			c.JSON(http.StatusNotFound, gin.H{"error": "key not found"})
 			return
 		}
 		if err := store.DeleteChannelKeyForUser(a.DB, id, currentOwnerID(c)); err != nil {
@@ -719,7 +758,10 @@ func deleteKey(a *app.App) gin.HandlerFunc {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}
-		a.InvalidateRouteCache()
+		a.InvalidateChannelKeyCache(currentOwnerID(c), cur.ChannelID)
+		if pen != nil {
+			pen.ClearKey(id)
+		}
 		c.JSON(http.StatusOK, gin.H{"data": "deleted"})
 	}
 }

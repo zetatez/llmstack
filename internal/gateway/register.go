@@ -116,16 +116,17 @@ func gatewayAuth(a *app.App, rl *RateLimiter) gin.HandlerFunc {
 			})
 			return
 		}
-		// 按令牌限流：并发额度覆盖整条请求（含流式），QPS 秒窗口计数
+		// 按归属用户限流（多令牌共享同一额度）：并发覆盖整条请求（含流式），QPS 秒窗口计数
 		if rl != nil && rl.Enabled() {
-			if !rl.Acquire(gwToken.ID) {
+			limitKey := gwToken.UserID
+			if !rl.Acquire(limitKey) {
 				c.AbortWithStatusJSON(http.StatusTooManyRequests, gin.H{
 					"error": gin.H{"message": "too many concurrent requests, please retry later", "type": "rate_limit_exceeded"},
 				})
 				return
 			}
-			defer rl.Release(gwToken.ID)
-			if !rl.AllowQPS(gwToken.ID) {
+			defer rl.Release(limitKey)
+			if !rl.AllowQPS(limitKey) {
 				c.AbortWithStatusJSON(http.StatusTooManyRequests, gin.H{
 					"error": gin.H{"message": "rate limit exceeded, please slow down", "type": "rate_limit_exceeded"},
 				})

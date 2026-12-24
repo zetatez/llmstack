@@ -116,6 +116,40 @@ func maskSecret(s string) string {
 	return s[:4] + "••••" + s[len(s)-4:]
 }
 
+// parsePagination 解析 page/page_size 查询参数并限制上限；缺省使用 defaultSize。
+func parsePagination(c *gin.Context, defaultSize, maxSize int) (page, size int) {
+	page, size = 1, defaultSize
+	if v := strings.TrimSpace(c.Query("page")); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			page = n
+		}
+	}
+	if v := strings.TrimSpace(c.Query("page_size")); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			size = n
+		}
+	}
+	if size <= 0 {
+		size = defaultSize
+	}
+	if maxSize > 0 && size > maxSize {
+		size = maxSize
+	}
+	return page, size
+}
+
+// tailOf 返回明文末 4 位（过短时整体掩码），与旧版 KeyTail 展示保持一致。
+func tailOf(s string) string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return ""
+	}
+	if len(s) <= 4 {
+		return "****"
+	}
+	return s[len(s)-4:]
+}
+
 // decode 将请求体解析到 dst，失败返回 false（已写响应）。
 func decode(c *gin.Context, dst any) bool {
 	if err := c.ShouldBindJSON(dst); err != nil {

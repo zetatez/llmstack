@@ -36,6 +36,16 @@ const dummyPasswordHash = "$2a$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZd
 type userView struct {
 	ID    int64  `json:"id"`
 	Email string `json:"email"`
+	Role  string `json:"role"`
+}
+
+// userViewFor 构造对外用户视图；bootstrap 管理员账号返回 role=admin。
+func userViewFor(a *app.App, u *models.User) userView {
+	role := "user"
+	if a.AdminUserID > 0 && u.ID == a.AdminUserID {
+		role = "admin"
+	}
+	return userView{ID: u.ID, Email: u.Email, Role: role}
 }
 
 // RegisterAuth 挂载邮箱注册/登录 API（/api/auth）。
@@ -168,14 +178,27 @@ func verificationCodeHash(a *app.App, email, purpose, code string) string {
 func sendRegisterCodeHandler(a *app.App) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		var b struct {
-			Email string `json:"email"`
+			Email      string `json:"email"`
+			InviteCode string `json:"invite_code"`
 		}
 		if !decode(c, &b) {
+			return
+		}
+		if !registrationEnabled(a) {
+			c.JSON(http.StatusForbidden, gin.H{"error": "registration is disabled"})
+			return
+		}
+		if _, status, msg := validateRegistrationInvite(a, b.InviteCode); status != 0 {
+			c.JSON(status, gin.H{"error": msg})
 			return
 		}
 		email := auth.NormalizeEmail(b.Email)
 		if !auth.ValidEmail(email) {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid email"})
+			return
+		}
+		if !registrationEmailAllowed(a, email) {
+			c.JSON(http.StatusForbidden, gin.H{"error": "email domain is not allowed for registration"})
 			return
 		}
 		if u, err := store.GetUserByEmail(a.DB, email); err != nil {
@@ -240,16 +263,30 @@ func consumeRegisterCode(a *app.App, email, code string) (bool, error) {
 func registerHandler(a *app.App) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		var b struct {
-			Email    string `json:"email"`
-			Password string `json:"password"`
-			Code     string `json:"code"`
+			Email      string `json:"email"`
+			Password   string `json:"password"`
+			Code       string `json:"code"`
+			InviteCode string `json:"invite_code"`
 		}
 		if !decode(c, &b) {
+			return
+		}
+		if !registrationEnabled(a) {
+			c.JSON(http.StatusForbidden, gin.H{"error": "registration is disabled"})
+			return
+		}
+		invite, status, msg := validateRegistrationInvite(a, b.InviteCode)
+		if status != 0 {
+			c.JSON(status, gin.H{"error": msg})
 			return
 		}
 		email := auth.NormalizeEmail(b.Email)
 		if !auth.ValidEmail(email) {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid email"})
+			return
+		}
+		if !registrationEmailAllowed(a, email) {
+			c.JSON(http.StatusForbidden, gin.H{"error": "email domain is not allowed for registration"})
 			return
 		}
 		if len([]rune(b.Password)) < 8 {
@@ -289,12 +326,22 @@ func registerHandler(a *app.App) gin.HandlerFunc {
 		}
 		u := &models.User{Email: email, PasswordHash: hash, Status: 1, CreatedAt: models.Now()}
 		expires := models.Now() + sessionTTL
-		if _, err := store.RegisterUser(a.DB, u, a.HashSession(token), expires); err != nil {
-			if errors.Is(err, store.ErrEmailExists) {
+		var regErr error
+		if invite != nil {
+			_, regErr = store.RegisterUserWithInvite(a.DB, u, a.HashSession(token), expires, invite.ID)
+		} else {
+			_, regErr = store.RegisterUser(a.DB, u, a.HashSession(token), expires)
+		}
+		if regErr != nil {
+			if errors.Is(regErr, store.ErrInviteUnavailable) {
+				c.JSON(http.StatusForbidden, gin.H{"error": "invalid or expired invite code"})
+				return
+			}
+			if errors.Is(regErr, store.ErrEmailExists) {
 				c.JSON(http.StatusConflict, gin.H{"error": "email already registered"})
 				return
 			}
-			if isUniqueErr(err) {
+			if isUniqueErr(regErr) {
 				c.JSON(http.StatusConflict, gin.H{"error": "email already registered"})
 				return
 			}
@@ -302,7 +349,7 @@ func registerHandler(a *app.App) gin.HandlerFunc {
 			return
 		}
 		setUserSessionCookie(c, a, token, int(sessionTTL))
-		c.JSON(http.StatusCreated, gin.H{"user": userView{ID: u.ID, Email: u.Email}})
+		c.JSON(http.StatusCreated, gin.H{"user": userViewFor(a, u)})
 	}
 }
 
@@ -347,7 +394,7 @@ func userLoginHandler(a *app.App) gin.HandlerFunc {
 		}
 		_ = store.TouchUserLogin(a.DB, u.ID)
 		setUserSessionCookie(c, a, token, int(sessionTTL))
-		c.JSON(http.StatusOK, gin.H{"user": userView{ID: u.ID, Email: u.Email}})
+		c.JSON(http.StatusOK, gin.H{"user": userViewFor(a, u)})
 	}
 }
 
@@ -386,7 +433,7 @@ func authMeHandler(a *app.App) gin.HandlerFunc {
 			c.JSON(http.StatusUnauthorized, gin.H{"error": "unauthorized"})
 			return
 		}
-		c.JSON(http.StatusOK, gin.H{"user": userView{ID: u.ID, Email: u.Email}})
+		c.JSON(http.StatusOK, gin.H{"user": userViewFor(a, u)})
 	}
 }
 

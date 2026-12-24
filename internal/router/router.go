@@ -12,7 +12,6 @@ import (
 	"log"
 	"math/rand"
 	"net/http"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -431,6 +430,46 @@ func (p *Penalizer) KeyProbeDue(id int64) bool {
 
 // DueKeyIDs 返回当前需要做恢复探测的 Key（仍在冷却中且已到探测时间）。
 // 由 puller 后台任务消费，避免恢复探测占用用户请求。
+// ChannelStates 一次性快照某模型下冷却/拒权的渠道集合，避免多候选场景逐渠道加锁。
+func (p *Penalizer) ChannelStates(model string) (cooldown, denied map[int64]struct{}) {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	now := time.Now()
+	cooldown = make(map[int64]struct{}, len(p.ch))
+	for id, st := range p.ch {
+		if now.Before(st.until) {
+			cooldown[id] = struct{}{}
+		}
+	}
+	denied = make(map[int64]struct{}, len(p.mdl))
+	for id, byModel := range p.mdl {
+		if st, ok := byModel[model]; ok && now.Before(st.until) {
+			denied[id] = struct{}{}
+		}
+	}
+	return cooldown, denied
+}
+
+// KeyStates 一次性快照某模型下冷却/拒权的 Key 集合，避免大量 Key 时逐 Key 加锁。
+func (p *Penalizer) KeyStates(model string) (penalized, denied map[int64]struct{}) {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	now := time.Now()
+	penalized = make(map[int64]struct{}, len(p.key))
+	for id, st := range p.key {
+		if now.Before(st.until) {
+			penalized[id] = struct{}{}
+		}
+	}
+	denied = make(map[int64]struct{}, len(p.mdlKey))
+	for id, byModel := range p.mdlKey {
+		if st, ok := byModel[model]; ok && now.Before(st.until) {
+			denied[id] = struct{}{}
+		}
+	}
+	return penalized, denied
+}
+
 func (p *Penalizer) DueKeyIDs() []int64 {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
@@ -646,7 +685,7 @@ func (r *Router) recoverChannel(ch *models.Channel) {
 // 注意：不在此处排除冷却渠道——冷却/拒权由 pickByPriority 在"最后手段"阶段决定，
 // 以免模型的所有候选渠道都在冷却时误报"无可用渠道"。
 func (r *Router) Candidates(ctx context.Context, displayModel string) ([]Candidate, error) {
-	cacheKey := app.CacheKeyCandidatePrefix + strconv.FormatInt(r.ownerID, 10) + ":" + displayModel
+	cacheKey := app.CandidateCacheKey(r.ownerID, displayModel)
 	if v, ok := r.cacheGet(cacheKey); ok {
 		if out, ok := v.([]Candidate); ok {
 			return out, nil
@@ -698,24 +737,30 @@ func candidateLess(a, b Candidate) bool {
 // 严谨筛选无可选时，"最后手段"兜底：忽略渠道冷却仍去尝试最低层级候选（可用性优先），
 // 但始终尊重 excludedCh 与本模型的 403 拒权标记，避免明知会被打回 403 仍去撞。
 func (r *Router) pickByPriority(cands []Candidate, excludedCh map[int64]bool, displayModel string) *Candidate {
-	c := r.pickBest(cands, excludedCh, displayModel, false)
+	cooldown, denied := r.pen.ChannelStates(displayModel)
+	c := r.pickBest(cands, excludedCh, displayModel, false, cooldown, denied)
 	if c != nil {
 		return c
 	}
-	return r.pickBest(cands, excludedCh, displayModel, true)
+	return r.pickBest(cands, excludedCh, displayModel, true, cooldown, denied)
 }
 
 // pickBest 在内层筛选后的候选中取最低有效优先级组内加权随机；allowCooldown=true 时忽略渠道冷却。
-func (r *Router) pickBest(cands []Candidate, excludedCh map[int64]bool, displayModel string, allowCooldown bool) *Candidate {
+func (r *Router) pickBest(cands []Candidate, excludedCh map[int64]bool, displayModel string, allowCooldown bool, cooldown, denied map[int64]struct{}) *Candidate {
 	group := []Candidate{}
 	var best *Candidate
 	for i := range cands {
 		c := cands[i]
-		if excludedCh[c.Channel.ID] || r.pen.ModelDenied(c.Channel.ID, displayModel) {
+		if excludedCh[c.Channel.ID] {
 			continue
 		}
-		if !allowCooldown && r.pen.ChPenalized(c.Channel.ID) {
+		if _, ok := denied[c.Channel.ID]; ok {
 			continue
+		}
+		if !allowCooldown {
+			if _, ok := cooldown[c.Channel.ID]; ok {
+				continue
+			}
 		}
 		if best == nil || candidateLess(c, *best) {
 			best = &c
@@ -758,7 +803,7 @@ func (r *Router) cacheSet(key string, value any, ttl time.Duration) {
 //
 // 冷却只是"优先级提示"，不是硬门禁；本次请求已失败的 Key 仍会被排除。
 func (r *Router) pickKey(channelID int64, displayModel string, failedKeys map[int64]bool) (*models.ChannelKey, string, error) {
-	keysKey := app.CacheKeyChannelKeysPrefix + strconv.FormatInt(r.ownerID, 10) + ":" + strconv.FormatInt(channelID, 10)
+	keysKey := app.ChannelKeysCacheKey(r.ownerID, channelID)
 	var keys []*models.ChannelKey
 	hit := false
 	if v, ok := r.cacheGet(keysKey); ok {
@@ -768,33 +813,45 @@ func (r *Router) pickKey(channelID int64, displayModel string, failedKeys map[in
 	}
 	if !hit {
 		var err error
-		keys, err = store.ListChannelKeysByUser(r.db, channelID, r.ownerID)
+		keys, err = store.ListEnabledChannelKeysByUser(r.db, channelID, r.ownerID)
 		if err != nil {
 			return nil, "", err
 		}
 		r.cacheSet(keysKey, keys, routeCacheTTL)
 	}
-	var healthy, cooling []*models.ChannelKey
+	// 一次快照所有冷却/拒权状态，避免 Key 很多时逐 Key 加锁；再用蓄水池加权抽样，
+	// 不分配 healthy/cooling 临时切片，O(n) 且只有一次随机数生成。
+	penalized, denied := r.pen.KeyStates(displayModel)
+	var healthyKey, coolingKey *models.ChannelKey
+	healthyTotal, coolingTotal := 0, 0
 	for _, k := range keys {
 		if k.Enabled != 1 || failedKeys[k.ID] {
 			continue
 		}
-		if !r.pen.KeyPenalized(k.ID) && !r.pen.ModelDeniedKey(k.ID, displayModel) {
-			healthy = append(healthy, k)
+		w := weightOf(k.Weight)
+		_, isP := penalized[k.ID]
+		_, isD := denied[k.ID]
+		if !isP && !isD {
+			healthyTotal += w
+			if rand.Intn(healthyTotal) < w {
+				healthyKey = k
+			}
 		} else {
-			cooling = append(cooling, k)
+			coolingTotal += w
+			if rand.Intn(coolingTotal) < w {
+				coolingKey = k
+			}
 		}
 	}
-	pool := healthy
-	if len(pool) == 0 {
+	key := healthyKey
+	if key == nil {
 		// 全部处于冷却/拒权：仍尝试，避免单 Key 渠道直接 503。
 		// 坏 Key 的恢复探测由 puller 后台完成，正常请求优先健康 Key，不受探测干扰。
-		pool = cooling
+		key = coolingKey
 	}
-	if len(pool) == 0 {
+	if key == nil {
 		return nil, "", errors.New("channel has no enabled key")
 	}
-	key := *weightedRandom(pool, func(k *models.ChannelKey) int { return weightOf(k.Weight) })
 	apiKey, err := r.secret.PlainChannelKey(key.APIKeyEnc, key.AKEnc)
 	if err != nil || apiKey == "" {
 		return nil, "", errors.New("decrypt key failed")

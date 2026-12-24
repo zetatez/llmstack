@@ -32,6 +32,54 @@ func ListChannelsByUser(db *sql.DB, userID int64) ([]*models.Channel, error) {
 	return queryChannels(db, `SELECT `+channelCols+` FROM channels WHERE user_id=? ORDER BY priority ASC, weight DESC, id ASC`, userID)
 }
 
+// ChannelFilter 渠道列表分页/搜索条件。
+type ChannelFilter struct {
+	UserID int64
+	Query  string
+	Limit  int
+	Offset int
+}
+
+func likePattern(q string) string {
+	repl := strings.NewReplacer(`\`, `\\`, "%", `\%`, "_", `\_`)
+	return "%" + repl.Replace(q) + "%"
+}
+
+func channelWhere(f ChannelFilter) (string, []any) {
+	where := []string{"user_id = ?"}
+	args := []any{f.UserID}
+	if q := strings.TrimSpace(f.Query); q != "" {
+		where = append(where, `(name LIKE ? ESCAPE '\' OR base_url LIKE ? ESCAPE '\' OR note LIKE ? ESCAPE '\')`)
+		pat := likePattern(q)
+		args = append(args, pat, pat, pat)
+	}
+	return strings.Join(where, " AND "), args
+}
+
+// ListChannelsByUserPage 返回按用户隔离、可分页/搜索的渠道列表及总数。
+func ListChannelsByUserPage(db *sql.DB, f ChannelFilter) ([]*models.Channel, int64, error) {
+	if f.Limit <= 0 {
+		f.Limit = 50
+	}
+	if f.Limit > 500 {
+		f.Limit = 500
+	}
+	if f.Offset < 0 {
+		f.Offset = 0
+	}
+	where, args := channelWhere(f)
+	list, err := queryChannels(db, `SELECT `+channelCols+` FROM channels WHERE `+where+` ORDER BY priority ASC, weight DESC, id ASC LIMIT ? OFFSET ?`,
+		append(append([]any{}, args...), f.Limit, f.Offset)...)
+	if err != nil {
+		return nil, 0, err
+	}
+	var total int64
+	if err := db.QueryRow(`SELECT COUNT(*) FROM channels WHERE `+where, args...).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+	return list, total, nil
+}
+
 func queryChannels(db *sql.DB, q string, args ...any) ([]*models.Channel, error) {
 	rows, err := db.Query(q, args...)
 	if err != nil {
@@ -203,6 +251,74 @@ func ListChannelKeysByUser(db *sql.DB, channelID, userID int64) ([]*models.Chann
 	return queryKeys(db, `SELECT `+keyCols+` FROM channel_keys WHERE channel_id=? AND user_id=? ORDER BY id ASC`, channelID, userID)
 }
 
+// ListEnabledChannelKeys 只返回渠道下已启用的 Key（路由选 Key 时避免载入/扫描禁用项）。
+func ListEnabledChannelKeys(db *sql.DB, channelID int64) ([]*models.ChannelKey, error) {
+	return queryKeys(db, `SELECT `+keyCols+` FROM channel_keys WHERE channel_id=? AND enabled=1 ORDER BY id ASC`, channelID)
+}
+
+// ListEnabledChannelKeysByUser 只返回归属指定用户且已启用的渠道 Key。
+func ListEnabledChannelKeysByUser(db *sql.DB, channelID, userID int64) ([]*models.ChannelKey, error) {
+	return queryKeys(db, `SELECT `+keyCols+` FROM channel_keys WHERE channel_id=? AND user_id=? AND enabled=1 ORDER BY id ASC`, channelID, userID)
+}
+
+// ChannelKeyFilter Key 池列表分页/搜索/状态过滤条件。
+type ChannelKeyFilter struct {
+	ChannelID int64
+	UserID    int64
+	Query     string
+	Status    string // all（默认）| enabled | disabled
+	Limit     int
+	Offset    int
+}
+
+func channelKeyWhere(f ChannelKeyFilter) (string, []any) {
+	where := []string{"channel_id = ?", "user_id = ?"}
+	args := []any{f.ChannelID, f.UserID}
+	switch strings.ToLower(strings.TrimSpace(f.Status)) {
+	case "enabled":
+		where = append(where, "enabled = 1")
+	case "disabled":
+		where = append(where, "enabled = 0")
+	}
+	if q := strings.TrimSpace(f.Query); q != "" {
+		where = append(where, `(name LIKE ? ESCAPE '\' OR remark LIKE ? ESCAPE '\' OR source LIKE ? ESCAPE '\')`)
+		pat := likePattern(q)
+		args = append(args, pat, pat, pat)
+	}
+	return strings.Join(where, " AND "), args
+}
+
+// ListChannelKeysPage 返回渠道下按用户隔离、可分页/搜索/过滤的 Key 列表及过滤后总数。
+func ListChannelKeysPage(db *sql.DB, f ChannelKeyFilter) ([]*models.ChannelKey, int64, error) {
+	if f.Limit <= 0 {
+		f.Limit = 50
+	}
+	if f.Limit > 500 {
+		f.Limit = 500
+	}
+	if f.Offset < 0 {
+		f.Offset = 0
+	}
+	where, args := channelKeyWhere(f)
+	list, err := queryKeys(db, `SELECT `+keyCols+` FROM channel_keys WHERE `+where+` ORDER BY id ASC LIMIT ? OFFSET ?`,
+		append(append([]any{}, args...), f.Limit, f.Offset)...)
+	if err != nil {
+		return nil, 0, err
+	}
+	var total int64
+	if err := db.QueryRow(`SELECT COUNT(*) FROM channel_keys WHERE `+where, args...).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+	return list, total, nil
+}
+
+// ChannelKeyStats 返回渠道 Key 池的全部/启用数量（不受列表筛选影响）。
+func ChannelKeyStats(db *sql.DB, channelID, userID int64) (total, enabled int, err error) {
+	err = db.QueryRow(`SELECT COUNT(*), COALESCE(SUM(CASE WHEN enabled=1 THEN 1 ELSE 0 END), 0)
+		FROM channel_keys WHERE channel_id=? AND user_id=?`, channelID, userID).Scan(&total, &enabled)
+	return total, enabled, err
+}
+
 // ListChannelKeysLegacySecret 返回仍是旧版合并密文的 Key（secret_split=0）。
 // 启动回填只处理这些行，已拆分过的行不会重复处理。
 func ListChannelKeysLegacySecret(db *sql.DB) ([]*models.ChannelKey, error) {
@@ -235,9 +351,15 @@ func AddChannelKeys(db *sql.DB, channelID int64, items []KeyInput) error {
 	if err != nil {
 		return err
 	}
+	stmt, err := tx.Prepare(`INSERT INTO channel_keys (channel_id, user_id, name, source, remark, api_key_enc, ak_enc, secret_split, enabled, weight, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, 1, 1, 1, ?)`)
+	if err != nil {
+		tx.Rollback()
+		return err
+	}
+	defer stmt.Close()
+	now := models.Now()
 	for _, it := range items {
-		if _, err := tx.Exec(`INSERT INTO channel_keys (channel_id, user_id, name, source, remark, api_key_enc, ak_enc, secret_split, enabled, weight, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, 1, 1, 1, ?)`,
-			channelID, it.UserID, it.Name, it.Source, it.Remark, it.Encrypted, it.AKEncrypted, models.Now()); err != nil {
+		if _, err := stmt.Exec(channelID, it.UserID, it.Name, it.Source, it.Remark, it.Encrypted, it.AKEncrypted, now); err != nil {
 			tx.Rollback()
 			return err
 		}

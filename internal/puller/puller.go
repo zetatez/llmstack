@@ -160,16 +160,13 @@ func (p *Puller) probeOnce() {
 // firstHealthyKey 优先取一个未冷却/未被该模型拒权的 Key 做渠道探活；
 // 全部不可用时回退到任意启用 Key，避免因首个 Key 是坏 Key 而误冷却整条渠道。
 func (p *Puller) firstHealthyKey(channelID int64, model string) (int64, string, error) {
-	keys, err := store.ListChannelKeys(p.a.DB, channelID)
+	keys, err := store.ListEnabledChannelKeys(p.a.DB, channelID)
 	if err != nil {
 		return 0, "", err
 	}
 	var fallbackID int64
 	var fallback string
 	for _, k := range keys {
-		if k.Enabled != 1 {
-			continue
-		}
 		plain, derr := p.a.Secret.PlainChannelKey(k.APIKeyEnc, k.AKEnc)
 		if derr != nil || plain == "" {
 			continue

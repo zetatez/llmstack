@@ -99,3 +99,62 @@ func UpdateUserPassword(db *sql.DB, id int64, hash string) error {
 	_, err := db.Exec(`UPDATE users SET password_hash=?, updated_at=? WHERE id=?`, hash, models.Now(), id)
 	return err
 }
+
+// PurgeUser 在单个事务中删除用户及其全部归属数据，返回被删除网关令牌的哈希列表（用于失效缓存）。
+func PurgeUser(db *sql.DB, id int64) ([]string, error) {
+	tx, err := db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var email string
+	if err := tx.QueryRow(`SELECT email FROM users WHERE id=?`, id).Scan(&email); err != nil {
+		if err == sql.ErrNoRows {
+			return nil, nil
+		}
+		return nil, err
+	}
+	rows, err := tx.Query(`SELECT token_hash FROM gateway_tokens WHERE user_id=?`, id)
+	if err != nil {
+		return nil, err
+	}
+	var hashes []string
+	for rows.Next() {
+		var h string
+		if err := rows.Scan(&h); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		hashes = append(hashes, h)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
+	rows.Close()
+
+	queries := []string{
+		`DELETE FROM channel_keys WHERE user_id=?`,
+		`DELETE FROM model_routes WHERE user_id=?`,
+		`DELETE FROM channels WHERE user_id=?`,
+		`DELETE FROM gateway_tokens WHERE user_id=?`,
+		`DELETE FROM request_logs WHERE user_id=?`,
+		`DELETE FROM user_sessions WHERE user_id=?`,
+		`DELETE FROM users WHERE id=?`,
+	}
+	for _, q := range queries {
+		if _, err := tx.Exec(q, id); err != nil {
+			return nil, err
+		}
+	}
+	if email != "" {
+		if _, err := tx.Exec(`DELETE FROM email_verification_codes WHERE email=?`, strings.ToLower(strings.TrimSpace(email))); err != nil {
+			return nil, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return hashes, nil
+}

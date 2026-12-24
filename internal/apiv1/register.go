@@ -59,6 +59,8 @@ func Register(admin *gin.RouterGroup, a *app.App, syncNow func() map[string]any,
 	RegisterGatewayTokenRoutes(admin.Group("/tokens"), a)
 	RegisterLogRoutes(admin.Group("/logs"), a)
 	RegisterSettingRoutes(admin.Group("/settings"), a)
+	RegisterUserRoutes(admin.Group("/users"), a)
+	RegisterInviteRoutes(admin.Group("/invites"), a)
 	admin.GET("/gateway-endpoints", gatewayEndpoints(a))
 }
 
@@ -205,7 +207,8 @@ func authMiddleware(a *app.App) gin.HandlerFunc {
 func SessionProbe(a *app.App) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		if u := tryUserSession(a, c); u != nil {
-			c.JSON(http.StatusOK, gin.H{"role": "user", "user": userView{ID: u.ID, Email: u.Email}})
+			uv := userViewFor(a, u)
+			c.JSON(http.StatusOK, gin.H{"role": uv.Role, "user": uv})
 			return
 		}
 		if sess, err := c.Cookie(adminSessionCookie); err == nil && sess != "" {

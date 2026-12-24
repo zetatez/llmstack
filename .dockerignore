@@ -1,0 +1,19 @@
+# 本地依赖与构建产物（由容器内 npm ci / npm run build 生成）
+web/node_modules
+web/dist
+internal/web/dist
+bin
+
+# 运行时数据与真实密钥（compose 只读挂载 config.yaml，不应打进镜像）
+data
+config.yaml
+*.db
+*.db-shm
+*.db-wal
+.env
+
+# 版本控制与 IDE
+.git
+.gitignore
+.idea
+.vscode

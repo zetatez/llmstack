@@ -40,6 +40,7 @@ func (m *captureMailer) code(to string) string {
 // newAuthRouter 注册用户认证 API 与管理端业务 API（同一实例内测试跨用户隔离）。
 func newAuthRouter(a *app.App) (*gin.Engine, *captureMailer) {
 	gin.SetMode(gin.TestMode)
+	opLimit = newOpLimiter()
 	m := &captureMailer{}
 	a.Mailer = m
 	r := gin.New()
@@ -58,10 +59,28 @@ func sessionCookie(t *testing.T, w *httptest.ResponseRecorder) *http.Cookie {
 	return nil
 }
 
+func issueInviteCode(t *testing.T, r http.Handler) string {
+	t.Helper()
+	w := do(r, http.MethodPost, basePath+"/invites", `{}`, testAdminToken, "")
+	if w.Code != http.StatusCreated {
+		t.Fatalf("create invite = %d body=%s", w.Code, w.Body.String())
+	}
+	var out struct {
+		Code string `json:"code"`
+	}
+	decodeBody(t, w, &out)
+	if out.Code == "" {
+		t.Fatalf("create invite response missing code: %s", w.Body.String())
+	}
+	return out.Code
+}
+
 func registerUser(t *testing.T, r http.Handler, m *captureMailer, email, password string) (*http.Cookie, int64) {
 	t.Helper()
 	normalized := strings.ToLower(strings.TrimSpace(email))
-	ws := do(r, http.MethodPost, "/api/auth/send-code", fmt.Sprintf(`{"email":%q}`, normalized), "", "")
+	invite := issueInviteCode(t, r)
+	ws := do(r, http.MethodPost, "/api/auth/send-code",
+		fmt.Sprintf(`{"email":%q,"invite_code":%q}`, normalized, invite), "", "")
 	if ws.Code != http.StatusOK {
 		t.Fatalf("send-code %s = %d body=%s", email, ws.Code, ws.Body.String())
 	}
@@ -70,7 +89,7 @@ func registerUser(t *testing.T, r http.Handler, m *captureMailer, email, passwor
 		t.Fatalf("no verification code captured for %s", email)
 	}
 	w := do(r, http.MethodPost, "/api/auth/register",
-		fmt.Sprintf(`{"email":%q,"password":%q,"code":%q}`, email, password, code), "", "")
+		fmt.Sprintf(`{"email":%q,"password":%q,"code":%q,"invite_code":%q}`, email, password, code, invite), "", "")
 	if w.Code != http.StatusCreated {
 		t.Fatalf("register %s = %d body=%s", email, w.Code, w.Body.String())
 	}
@@ -95,11 +114,12 @@ func TestAuthRegisterValidationAndDuplicate(t *testing.T) {
 	a := newApp(t)
 	r, m := newAuthRouter(a)
 
+	invite := issueInviteCode(t, r)
 	// 非法邮箱 / 过短密码 -> 400
 	for _, body := range []string{
-		`{"email":"not-an-email","password":"password123"}`,
-		`{"email":"a@b.com","password":"short"}`,
-		`{"email":"","password":"password123"}`,
+		fmt.Sprintf(`{"email":"not-an-email","password":"password123","invite_code":%q}`, invite),
+		fmt.Sprintf(`{"email":"a@b.com","password":"short","invite_code":%q}`, invite),
+		fmt.Sprintf(`{"email":"","password":"password123","invite_code":%q}`, invite),
 	} {
 		if w := do(r, http.MethodPost, "/api/auth/register", body, "", ""); w.Code != http.StatusBadRequest {
 			t.Fatalf("register %s = %d, want 400", body, w.Code)
@@ -108,22 +128,25 @@ func TestAuthRegisterValidationAndDuplicate(t *testing.T) {
 
 	// 未提供/错误验证码不能注册
 	if w := do(r, http.MethodPost, "/api/auth/register",
-		`{"email":"nocode@example.com","password":"password123"}`, "", ""); w.Code != http.StatusBadRequest {
+		fmt.Sprintf(`{"email":"nocode@example.com","password":"password123","invite_code":%q}`, invite), "", ""); w.Code != http.StatusBadRequest {
 		t.Fatalf("register without code = %d, want 400", w.Code)
 	}
-	ws := do(r, http.MethodPost, "/api/auth/send-code", `{"email":"wrongcode@example.com"}`, "", "")
+	ws := do(r, http.MethodPost, "/api/auth/send-code",
+		fmt.Sprintf(`{"email":"wrongcode@example.com","invite_code":%q}`, invite), "", "")
 	if ws.Code != http.StatusOK {
 		t.Fatalf("send-code wrongcode = %d body=%s", ws.Code, ws.Body.String())
 	}
 	if w := do(r, http.MethodPost, "/api/auth/register",
-		`{"email":"wrongcode@example.com","password":"password123","code":"000000"}`,
+		fmt.Sprintf(`{"email":"wrongcode@example.com","password":"password123","code":"000000","invite_code":%q}`, invite),
 		"", ""); w.Code != http.StatusBadRequest && m.code("wrongcode@example.com") != "000000" {
 		t.Fatalf("register wrong code = %d, want 400", w.Code)
 	}
 
 	// 大小写/空白规范化后邮箱唯一，重复返回 409
 	_, _ = registerUser(t, r, m, "User@Example.com", "password123")
-	w := do(r, http.MethodPost, "/api/auth/register", `{"email":"  user@example.com ","password":"anotherpass","code":"123456"}`, "", "")
+	newInvite := issueInviteCode(t, r)
+	w := do(r, http.MethodPost, "/api/auth/register",
+		fmt.Sprintf(`{"email":"  user@example.com ","password":"anotherpass","code":"123456","invite_code":%q}`, newInvite), "", "")
 	if w.Code != http.StatusConflict {
 		t.Fatalf("duplicate register = %d, want 409; body=%s", w.Code, w.Body.String())
 	}
@@ -206,12 +229,14 @@ func TestUserSessionCookieAttributes(t *testing.T) {
 	a := newApp(t)
 	r, m := newAuthRouter(a)
 
+	invite := issueInviteCode(t, r)
 	// 默认（明文 HTTP）：HttpOnly + SameSite=Lax + Path=/ + MaxAge=会话 TTL，且不带 Secure。
-	if ws := do(r, http.MethodPost, "/api/auth/send-code", `{"email":"cookie@example.com"}`, "", ""); ws.Code != http.StatusOK {
+	if ws := do(r, http.MethodPost, "/api/auth/send-code",
+		fmt.Sprintf(`{"email":"cookie@example.com","invite_code":%q}`, invite), "", ""); ws.Code != http.StatusOK {
 		t.Fatalf("send-code = %d, body=%s", ws.Code, ws.Body.String())
 	}
 	w := do(r, http.MethodPost, "/api/auth/register",
-		fmt.Sprintf(`{"email":"cookie@example.com","password":"password123","code":%q}`, m.code("cookie@example.com")), "", "")
+		fmt.Sprintf(`{"email":"cookie@example.com","password":"password123","code":%q,"invite_code":%q}`, m.code("cookie@example.com"), invite), "", "")
 	if w.Code != http.StatusCreated {
 		t.Fatalf("register = %d, body=%s", w.Code, w.Body.String())
 	}
@@ -338,12 +363,14 @@ func TestCrossUserResourceIsolation(t *testing.T) {
 		{http.MethodGet, fmt.Sprintf("%s/channels/%d", basePath, chID), ""},
 		{http.MethodPut, fmt.Sprintf("%s/channels/%d", basePath, chID), `{"note":"hack"}`},
 		{http.MethodDelete, fmt.Sprintf("%s/channels/%d", basePath, chID), ""},
-		{http.MethodGet, fmt.Sprintf("%s/channels/keys/%d/reveal", basePath, keyID), ""},
-		{http.MethodPut, fmt.Sprintf("%s/channels/keys/%d", basePath, keyID), `{"name":"hack"}`},
+		{http.MethodPost, fmt.Sprintf("%s/channels/%d/keys", basePath, chID), `{"keys":["sk-stolen"]}`},
+		{http.MethodGet, fmt.Sprintf("%s/channels/keys/%d/secret", basePath, keyID), ""},
+		{http.MethodPost, fmt.Sprintf("%s/channels/keys/%d/test", basePath, keyID), `{}`},
+		{http.MethodPut, fmt.Sprintf("%s/channels/keys/%d", basePath, keyID), `{"name":"hack","sk":"sk-hacked"}`},
 		{http.MethodDelete, fmt.Sprintf("%s/channels/keys/%d", basePath, keyID), ""},
 		{http.MethodPut, fmt.Sprintf("%s/model-routes/%d", basePath, routeID), `{"weight":9}`},
 		{http.MethodDelete, fmt.Sprintf("%s/model-routes/%d", basePath, routeID), ""},
-		{http.MethodGet, fmt.Sprintf("%s/tokens/%d/reveal", basePath, tokID), ""},
+		{http.MethodGet, fmt.Sprintf("%s/tokens/%d/secret", basePath, tokID), ""},
 		{http.MethodPut, fmt.Sprintf("%s/tokens/%d", basePath, tokID), `{"enabled":0}`},
 		{http.MethodPost, fmt.Sprintf("%s/tokens/%d/rotate", basePath, tokID), `{}`},
 		{http.MethodDelete, fmt.Sprintf("%s/tokens/%d", basePath, tokID), ""},
@@ -372,6 +399,10 @@ func TestCrossUserResourceIsolation(t *testing.T) {
 	}
 	if w := doCookie(r, http.MethodGet, basePath+"/logs", "", ckA); !strings.Contains(w.Body.String(), `"display_model":"m1"`) {
 		t.Fatalf("user A lost own log: %s", w.Body.String())
+	}
+	// 用户 B 的越权编辑/删除尝试不得改变用户 A 的 Key 明文。
+	if w := doCookie(r, http.MethodGet, fmt.Sprintf("%s/channels/keys/%d/secret", basePath, keyID), "", ckA); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "sk-owner-key") {
+		t.Fatalf("user A key was modified or deleted by user B: %d %s", w.Code, w.Body.String())
 	}
 }
 
