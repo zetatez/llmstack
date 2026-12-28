@@ -43,7 +43,7 @@ func usageByModel(a *app.App) gin.HandlerFunc {
 		}
 		from := time.Date(day.Year(), day.Month(), day.Day(), 0, 0, 0, 0, time.Local).Unix()
 		to := time.Date(day.Year(), day.Month(), day.Day()+1, 0, 0, 0, 0, time.Local).Unix()
-		list, err := store.UsageByModelFor(a.DB, from, to, currentOwnerID(c))
+		list, err := store.UsageByModelFor(a.DB, from, to, logOwnerScope(c, a))
 		if err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
@@ -55,8 +55,7 @@ func usageByModel(a *app.App) gin.HandlerFunc {
 func queryLogs(a *app.App) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		f := parseLogFilter(c)
-		owner := currentOwnerID(c)
-		f.OwnerID = &owner
+		scopeLogFilter(c, a, &f)
 		list, err := store.QueryLogs(a.DB, f)
 		if err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
@@ -70,8 +69,7 @@ func queryLogs(a *app.App) gin.HandlerFunc {
 func countLogs(a *app.App) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		f := parseLogFilter(c)
-		owner := currentOwnerID(c)
-		f.OwnerID = &owner
+		scopeLogFilter(c, a, &f)
 		n, err := store.CountLogs(a.DB, f)
 		if err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
@@ -103,7 +101,35 @@ func parseLogFilter(c *gin.Context) store.LogFilter {
 	if v := c.Query("limit"); v != "" {
 		f.Limit, _ = strconv.Atoi(v)
 	}
+	if v := c.Query("user_id"); v != "" {
+		f.UserID, _ = strconv.ParseInt(v, 10, 64)
+	}
+	if v := c.Query("email"); v != "" {
+		f.Email = v
+	}
 	return f
+}
+
+// logOwnerScope 返回统计类查询的数据范围：管理员 -1（全部用户及无归属日志），
+// 普通用户为其本人 user_id。
+func logOwnerScope(c *gin.Context, a *app.App) int64 {
+	if isAdmin(c, a) {
+		return -1
+	}
+	return currentOwnerID(c)
+}
+
+// scopeLogFilter 按请求身份收敛日志筛选条件：
+//   - 管理员可查看全部日志，并可用 user_id / email 显式筛选；
+//   - 普通用户强制限定为本人日志，忽略 user_id / email，避免越权。
+func scopeLogFilter(c *gin.Context, a *app.App, f *store.LogFilter) {
+	if isAdmin(c, a) {
+		return
+	}
+	owner := currentOwnerID(c)
+	f.OwnerID = &owner
+	f.UserID = 0
+	f.Email = ""
 }
 
 // dashboardPayload 仪表盘一次性数据。
@@ -143,7 +169,7 @@ func usageDashboard(a *app.App) gin.HandlerFunc {
 		dayStartT := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
 		curFrom := dayStartT.AddDate(0, 0, -(days - 1)).Unix()
 		prevFrom := dayStartT.AddDate(0, 0, -(2*days - 1)).Unix()
-		owner := currentOwnerID(c)
+		owner := logOwnerScope(c, a)
 		week, err = store.UsageByDayFor(a.DB, days, owner)
 		if err == nil {
 			weekModels, err = store.UsageModelByDayFor(a.DB, days, owner)

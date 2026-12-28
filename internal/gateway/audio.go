@@ -382,16 +382,25 @@ func handleAudioTranscription(a *app.App, bus *logbus.Bus, pen *router.Penalizer
 	return func(c *gin.Context) {
 		raw, err := readAudioBody(c.Request.Body)
 		if err != nil {
+			le := &models.RequestLog{UserID: tokenOwnerID(c), DisplayModel: "audio.transcriptions", CreatedAt: models.Now(), ErrorCode: "request_too_large"}
+			setErrorDetail(le, http.StatusRequestEntityTooLarge, err.Error())
+			bus.Write(le)
 			c.JSON(http.StatusRequestEntityTooLarge, gin.H{"error": gin.H{"message": err.Error(), "type": "invalid_request_error"}})
 			return
 		}
 		ct := c.GetHeader("Content-Type")
 		model, audio, filename, audioCT, err := multipartModelAndAudio(raw, ct)
 		if err != nil {
+			le := &models.RequestLog{UserID: tokenOwnerID(c), DisplayModel: "audio.transcriptions", CreatedAt: models.Now(), ErrorCode: "invalid_request"}
+			setErrorDetail(le, http.StatusBadRequest, err.Error())
+			bus.Write(le)
 			c.JSON(http.StatusBadRequest, gin.H{"error": gin.H{"message": err.Error(), "type": "invalid_request_error"}})
 			return
 		}
 		if model == "" {
+			le := &models.RequestLog{UserID: tokenOwnerID(c), DisplayModel: "audio.transcriptions", CreatedAt: models.Now(), ErrorCode: "invalid_request"}
+			setErrorDetail(le, http.StatusBadRequest, "missing model field")
+			bus.Write(le)
 			c.JSON(http.StatusBadRequest, gin.H{"error": gin.H{"message": "missing model field", "type": "invalid_request_error"}})
 			return
 		}
@@ -423,10 +432,10 @@ func handleAudioTranscription(a *app.App, bus *logbus.Bus, pen *router.Penalizer
 			logEntry.ChannelID = res.Channel.ID
 			logEntry.KeyID = res.KeyID
 			logEntry.UpstreamModel = res.Route.UpstreamModel
-			logEntry.Status = successOrError(res.StatusCode)
-			if logEntry.Status != "success" {
-				logEntry.ErrorCode = oneLine(string(res.Body), 200)
+			if successOrError(res.StatusCode) == "error" {
+				setPassthroughError(logEntry, res.StatusCode, res.ContentType, res.Body)
 			} else {
+				logEntry.Status = "success"
 				prompt, completion, total, duration := audioUsage(res.Body)
 				if total == 0 {
 					if duration == 0 {
@@ -450,8 +459,7 @@ func handleAudioTranscription(a *app.App, bus *logbus.Bus, pen *router.Penalizer
 			return
 		}
 
-		logEntry.Status = "error"
-		logEntry.ErrorCode = oneLine(ferr.Error(), 200)
+		setRouteError(logEntry, ferr, 0)
 		finalizeLog(a, bus, logEntry)
 		code, msg := mapRouteError(ferr, model)
 		if retryAfter := retryAfterFor(code); retryAfter != "" {
@@ -466,6 +474,9 @@ func handleAudioSpeech(a *app.App, bus *logbus.Bus, pen *router.Penalizer) gin.H
 	return func(c *gin.Context) {
 		body, err := readAudioBody(c.Request.Body)
 		if err != nil {
+			le := &models.RequestLog{UserID: tokenOwnerID(c), DisplayModel: "audio.speech", CreatedAt: models.Now(), ErrorCode: "request_too_large"}
+			setErrorDetail(le, http.StatusRequestEntityTooLarge, err.Error())
+			bus.Write(le)
 			c.JSON(http.StatusRequestEntityTooLarge, gin.H{"error": gin.H{"message": err.Error(), "type": "invalid_request_error"}})
 			return
 		}
@@ -475,6 +486,13 @@ func handleAudioSpeech(a *app.App, bus *logbus.Bus, pen *router.Penalizer) gin.H
 			ResponseFormat string `json:"response_format"`
 		}
 		if err := json.Unmarshal(body, &meta); err != nil || meta.Model == "" {
+			detail := "missing valid model field"
+			if err != nil {
+				detail = "invalid JSON request body: " + err.Error()
+			}
+			le := &models.RequestLog{UserID: tokenOwnerID(c), DisplayModel: "audio.speech", CreatedAt: models.Now(), ErrorCode: "invalid_request"}
+			setErrorDetail(le, http.StatusBadRequest, detail)
+			bus.Write(le)
 			c.JSON(http.StatusBadRequest, gin.H{"error": gin.H{"message": "missing valid model field", "type": "invalid_request_error"}})
 			return
 		}
@@ -499,8 +517,10 @@ func handleAudioSpeech(a *app.App, bus *logbus.Bus, pen *router.Penalizer) gin.H
 			logEntry.ChannelID = res.Channel.ID
 			logEntry.KeyID = res.KeyID
 			logEntry.UpstreamModel = res.Route.UpstreamModel
-			logEntry.Status = successOrError(res.StatusCode)
-			if logEntry.Status == "success" {
+			if successOrError(res.StatusCode) == "error" {
+				setPassthroughError(logEntry, res.StatusCode, res.ContentType, res.Body)
+			} else {
+				logEntry.Status = "success"
 				// 部分上游把音频包在 JSON 里（qwen/grok 等），解包为真实音频字节。
 				if audio, ct, p, cp, tt, ok := unwrapSpeechResponse(res.Body, meta.ResponseFormat); ok {
 					res.Body = audio
@@ -514,8 +534,6 @@ func handleAudioSpeech(a *app.App, bus *logbus.Bus, pen *router.Penalizer) gin.H
 					tokens := int64(math.Ceil(float64(len([]rune(meta.Input))) / ttsCharsPerToken))
 					logEntry.PromptTokens, logEntry.TotalTokens = tokens, tokens
 				}
-			} else {
-				logEntry.ErrorCode = oneLine(string(res.Body), 200)
 			}
 			finalizeLog(a, bus, logEntry)
 			if logEntry.Status == "success" {
@@ -528,8 +546,7 @@ func handleAudioSpeech(a *app.App, bus *logbus.Bus, pen *router.Penalizer) gin.H
 			return
 		}
 
-		logEntry.Status = "error"
-		logEntry.ErrorCode = oneLine(ferr.Error(), 200)
+		setRouteError(logEntry, ferr, 0)
 		finalizeLog(a, bus, logEntry)
 		code, msg := mapRouteError(ferr, meta.Model)
 		if retryAfter := retryAfterFor(code); retryAfter != "" {

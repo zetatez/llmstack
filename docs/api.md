@@ -12,6 +12,10 @@ All gateway endpoints live under the configured `gateway_prefix` (default `/`) a
 
 All business APIs under `/api/admin/*` require a valid active user session (data scoped to that user) or an admin token/session. Cross-user resource access returns `404`; settings management is admin-only.
 
+Request logs (`GET /api/admin/logs`, `GET /api/admin/logs/count`): admin tokens/sessions and the bootstrap admin account see every user's logs (including unowned legacy rows with `user_id=0`), each row carrying `user_id` and `user_email`; admins may filter with `user_id` or `email`. Normal users are always scoped to their own logs and any `user_id`/`email` filter is ignored. Usage endpoints (`/logs/usage/*`) follow the same admin-global / user-own scope.
+
+Each log row includes `error_code` (short failure code or summary), `upstream_status` (HTTP status when available), and `error_detail` (sanitized full failure context, including the upstream non-2xx response body or network/stream-interruption reason). `error_detail` is capped at 64KB; larger payloads keep a UTF-8-safe prefix and append `... [truncated: original N bytes, limit 65536 bytes]`. Sensitive values (Authorization/Cookie/API keys/tokens/passwords) are redacted as `[REDACTED]`, and binary bodies are recorded as a size placeholder. Existing rows without these columns read as empty/0.
+
 ## Audio and realtime
 
 ```bash

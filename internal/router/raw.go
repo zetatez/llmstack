@@ -44,6 +44,12 @@ func (r *Router) ForwardRawCandidates(ctx context.Context, cands []Candidate, bo
 	excludedCh := map[int64]bool{}
 	failedKeys := map[int64]bool{}
 	var lastErr error
+	lastBody := ""
+	lastStatus := 0
+	setErr := func(chName, upstreamModel, summary, body string, status int) {
+		lastBody, lastStatus = body, status
+		lastErr = routeErr(&lastBody, &lastStatus, chName, upstreamModel, summary, body, status)
+	}
 	attempts := 0
 	maxAttempts := attemptBudget(cands)
 	// 确定性模型级错误（不在套餐/需走 messages/不支持该端点）：记录首条真实原因供最终透传。
@@ -67,14 +73,14 @@ func (r *Router) ForwardRawCandidates(ctx context.Context, cands []Candidate, bo
 			// 渠道内已无可用 Key。若之前已收到上游明确响应（attempts>0），
 			// 这是"该渠道 Key 均被拒绝"的内部状态，不能覆盖真实原因。
 			if attempts == 0 {
-				lastErr = fmt.Errorf("channel %s: %v", cand.Channel.Name, err)
+				setErr(cand.Channel.Name, cand.Route.UpstreamModel, fmt.Sprintf("channel %s: %v", cand.Channel.Name, err), err.Error(), 0)
 			}
 			excludedCh[cand.Channel.ID] = true
 			continue
 		}
 		adpt := adapter.Get(cand.Channel.Adapter)
 		if adpt == nil {
-			lastErr = fmt.Errorf("channel %s: adapter %q not registered", cand.Channel.Name, cand.Channel.Adapter)
+			setErr(cand.Channel.Name, cand.Route.UpstreamModel, fmt.Sprintf("channel %s: adapter %q not registered", cand.Channel.Name, cand.Channel.Adapter), fmt.Sprintf("adapter %q not registered", cand.Channel.Adapter), 0)
 			excludedCh[cand.Channel.ID] = true
 			continue
 		}
@@ -109,7 +115,7 @@ func (r *Router) ForwardRawCandidates(ctx context.Context, cands []Candidate, bo
 				return nil, fmt.Errorf("request cancelled: %w", cerr)
 			}
 			attempts++
-			lastErr = fmt.Errorf("channel %s: %v", cand.Channel.Name, err)
+			setErr(cand.Channel.Name, cand.Route.UpstreamModel, fmt.Sprintf("channel %s: %v", cand.Channel.Name, err), err.Error(), 0)
 			if penalizeChannels {
 				r.recordChannelFail(&cand.Channel, 0)
 			}
@@ -123,7 +129,7 @@ func (r *Router) ForwardRawCandidates(ctx context.Context, cands []Candidate, bo
 		resp.Body.Close()
 		if err != nil {
 			attempts++
-			lastErr = fmt.Errorf("channel %s: %v", cand.Channel.Name, err)
+			setErr(cand.Channel.Name, cand.Route.UpstreamModel, fmt.Sprintf("channel %s: %v", cand.Channel.Name, err), err.Error(), 0)
 			if penalizeChannels {
 				r.recordChannelFail(&cand.Channel, 0)
 			}
@@ -135,7 +141,7 @@ func (r *Router) ForwardRawCandidates(ctx context.Context, cands []Candidate, bo
 		}
 		if len(respBody) > maxUpstreamResp {
 			attempts++
-			lastErr = fmt.Errorf("channel %s: upstream response too large", cand.Channel.Name)
+			setErr(cand.Channel.Name, cand.Route.UpstreamModel, fmt.Sprintf("channel %s: upstream response too large", cand.Channel.Name), fmt.Sprintf("upstream response too large (limit %d bytes)", maxUpstreamResp), 0)
 			r.recordChannelFail(&cand.Channel, 0)
 			excludedCh[cand.Channel.ID] = true
 			if attempts >= maxAttempts {
@@ -150,7 +156,7 @@ func (r *Router) ForwardRawCandidates(ctx context.Context, cands []Candidate, bo
 			// 确定性模型级错误（不在套餐 / 需走 /messages / 不支持该端点）：
 			// 先排除本渠道继续尝试其它候选，全部失败后再透传真实原因。
 			attempts++
-			lastErr = fmt.Errorf("channel %s: upstream status %d: %s", cand.Channel.Name, code, truncate(string(respBody), 300))
+			setErr(cand.Channel.Name, cand.Route.UpstreamModel, fmt.Sprintf("channel %s: upstream status %d: %s", cand.Channel.Name, code, truncate(string(respBody), 300)), string(respBody), code)
 			r.markKeySuccess(key.ID)
 			if penalizeChannels {
 				r.recoverChannel(&cand.Channel)
@@ -168,7 +174,7 @@ func (r *Router) ForwardRawCandidates(ctx context.Context, cands []Candidate, bo
 			continue
 		case code == http.StatusTooManyRequests || code == http.StatusPaymentRequired || code == http.StatusForbidden:
 			attempts++
-			lastErr = fmt.Errorf("channel %s: upstream status %d: %s", cand.Channel.Name, code, truncate(string(respBody), 300))
+			setErr(cand.Channel.Name, cand.Route.UpstreamModel, fmt.Sprintf("channel %s: upstream status %d: %s", cand.Channel.Name, code, truncate(string(respBody), 300)), string(respBody), code)
 			if isQuotaExceeded(string(respBody)) {
 				r.markKeyQuotaExhausted(key.ID)
 			} else if code == http.StatusTooManyRequests {
@@ -184,7 +190,7 @@ func (r *Router) ForwardRawCandidates(ctx context.Context, cands []Candidate, bo
 			continue
 		case code == http.StatusUnauthorized:
 			attempts++
-			lastErr = fmt.Errorf("channel %s: unauthorized key", cand.Channel.Name)
+			setErr(cand.Channel.Name, cand.Route.UpstreamModel, fmt.Sprintf("channel %s: unauthorized key", cand.Channel.Name), string(respBody), code)
 			r.pen.PenalizeKeyWithProbe(key.ID, keyAuthPenalty, keyProbeInterval)
 			failedKeys[key.ID] = true
 			if attempts >= maxAttempts {
@@ -193,7 +199,7 @@ func (r *Router) ForwardRawCandidates(ctx context.Context, cands []Candidate, bo
 			continue
 		case code == http.StatusRequestTimeout || code >= http.StatusInternalServerError:
 			attempts++
-			lastErr = fmt.Errorf("channel %s: upstream status %d: %s", cand.Channel.Name, code, truncate(string(respBody), 300))
+			setErr(cand.Channel.Name, cand.Route.UpstreamModel, fmt.Sprintf("channel %s: upstream status %d: %s", cand.Channel.Name, code, truncate(string(respBody), 300)), string(respBody), code)
 			if penalizeChannels {
 				r.recordChannelFail(&cand.Channel, 0)
 			}
@@ -204,7 +210,7 @@ func (r *Router) ForwardRawCandidates(ctx context.Context, cands []Candidate, bo
 			continue
 		case code == http.StatusBadRequest || code == http.StatusNotFound:
 			attempts++
-			lastErr = fmt.Errorf("channel %s: upstream status %d: %s", cand.Channel.Name, code, truncate(string(respBody), 300))
+			setErr(cand.Channel.Name, cand.Route.UpstreamModel, fmt.Sprintf("channel %s: upstream status %d: %s", cand.Channel.Name, code, truncate(string(respBody), 300)), string(respBody), code)
 			r.markKeySuccess(key.ID) // 上游已响应，Key 本身可用
 			excludedCh[cand.Channel.ID] = true
 			if penalizeChannels {

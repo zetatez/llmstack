@@ -34,11 +34,56 @@ var ErrChannelBusy = errors.New("all channels are temporarily cooling down for t
 // 同样是临时性 → 503+Retry-After，让客户端退避重试而不是立刻撞同一坏渠道。
 var ErrNetworkExhausted = errors.New("all channels failed due to network errors, please retry shortly")
 
+// RouteError 记录最终路由失败的完整上下文（含上游错误响应体），供请求日志持久化。
+// Error() 保持原有单行摘要，便于日志/调用方继续按字符串匹配。
+type RouteError struct {
+	Summary        string // 单行摘要
+	UpstreamStatus int    // 上游 HTTP 状态码（网络/选路错误为 0）
+	Body           string // 上游错误响应体全文或网络/选路错误原因
+	Channel        string // 渠道名
+	UpstreamModel  string // 上游模型名
+}
+
+func (e *RouteError) Error() string { return e.Summary }
+
+// AsRouteError 取出错误链中的 RouteError（便于网关落日志时读取完整错误详情）。
+func AsRouteError(err error) *RouteError {
+	var re *RouteError
+	if errors.As(err, &re) {
+		return re
+	}
+	return nil
+}
+
 // networkExhausted 记录最后一次上游错误后返回 ErrNetworkExhausted。
 // 日志里保留 lastErr，便于区分"代理/握手失败"与"上游响应头超时"。
 func networkExhausted(displayModel string, attempts int, lastErr error) error {
 	log.Printf("router: network exhausted model=%s attempts=%d last=%v", displayModel, attempts, lastErr)
-	return ErrNetworkExhausted
+	// 保留底层 lastErr（{type: system_error}），同时 errors.Is 仍可匹配 ErrNetworkExhausted。
+	return &NetworkError{Cause: lastErr}
+}
+
+// NetworkError 表示所有候选均因纯网络故障失败；Unwrap 链同时保留 ErrNetworkExhausted 与底层原因。
+type NetworkError struct{ Cause error }
+
+func (e *NetworkError) Error() string {
+	if e.Cause != nil {
+		return ErrNetworkExhausted.Error() + ": " + e.Cause.Error()
+	}
+	return ErrNetworkExhausted.Error()
+}
+
+func (e *NetworkError) Unwrap() []error { return []error{ErrNetworkExhausted, e.Cause} }
+
+// routeErr 以统一格式记录最后一次上游/网络错误，同时保留完整响应体供日志落库。
+func routeErr(lastBody *string, lastStatus *int, chName, upstreamModel, summary, body string, status int) error {
+	if lastBody != nil && body != "" {
+		*lastBody = body
+	}
+	if lastStatus != nil {
+		*lastStatus = status
+	}
+	return &RouteError{Summary: summary, UpstreamStatus: status, Body: body, Channel: chName, UpstreamModel: upstreamModel}
 }
 
 // protoUnsupportedMarker 上游 400 响应体中标识"模型不支持当前调用协议"的字段类型。
@@ -988,6 +1033,9 @@ func (r *Router) ForwardChat(ctx context.Context, requestBody []byte, displayMod
 	detProvided := false
 	networkAttempts := 0
 	maxNetworkAttempts := attemptBudget(cands)
+	setErr := func(chName, upstreamModel, summary, body string, status int) {
+		lastErr = routeErr(nil, nil, chName, upstreamModel, summary, body, status)
+	}
 
 	for {
 		// 客户端已断开（上下文取消）：不要再消耗失败转移预算去试上游。
@@ -1004,14 +1052,14 @@ func (r *Router) ForwardChat(ctx context.Context, requestBody []byte, displayMod
 			// 这是"该渠道的 Key 均被上游拒绝"的内部状态，不能覆盖真实原因，
 			// 否则客户端只会看到误导性的 "channel has no enabled key"。
 			if networkAttempts == 0 {
-				lastErr = fmt.Errorf("channel %s: %v", cand.Channel.Name, err)
+				setErr(cand.Channel.Name, cand.Route.UpstreamModel, fmt.Sprintf("channel %s: %v", cand.Channel.Name, err), err.Error(), 0)
 			}
 			excludedCh[cand.Channel.ID] = true
 			continue
 		}
 		adpt := adapter.Get(cand.Channel.Adapter)
 		if adpt == nil {
-			lastErr = fmt.Errorf("channel %s: adapter %q not registered", cand.Channel.Name, cand.Channel.Adapter)
+			setErr(cand.Channel.Name, cand.Route.UpstreamModel, fmt.Sprintf("channel %s: adapter %q not registered", cand.Channel.Name, cand.Channel.Adapter), fmt.Sprintf("adapter %q not registered", cand.Channel.Adapter), 0)
 			excludedCh[cand.Channel.ID] = true
 			continue
 		}
@@ -1031,7 +1079,7 @@ func (r *Router) ForwardChat(ctx context.Context, requestBody []byte, displayMod
 			// 网络错误/超时：连接级故障对所有 Key 一致
 			networkAttempts++
 			lastNetworkErr = true
-			lastErr = fmt.Errorf("channel %s: %v", cand.Channel.Name, err)
+			setErr(cand.Channel.Name, cand.Route.UpstreamModel, fmt.Sprintf("channel %s: %v", cand.Channel.Name, err), err.Error(), 0)
 			// 代理/链路瞬时抖动：同渠道重试，未达上限前不排除渠道、不计入冷却。
 			if countNetworkFail(networkFails, cand.Channel.ID) < networkRetryPerChannel {
 				if !pauseBeforeRetry(ctx, networkRetryBackoff) {
@@ -1055,7 +1103,7 @@ func (r *Router) ForwardChat(ctx context.Context, requestBody []byte, displayMod
 			// 响应体读取中断：连接在响应中途被掐断，同样视为纯网络故障
 			networkAttempts++
 			lastNetworkErr = true
-			lastErr = fmt.Errorf("channel %s: %v", cand.Channel.Name, err)
+			setErr(cand.Channel.Name, cand.Route.UpstreamModel, fmt.Sprintf("channel %s: %v", cand.Channel.Name, err), err.Error(), 0)
 			if countNetworkFail(networkFails, cand.Channel.ID) < networkRetryPerChannel {
 				if !pauseBeforeRetry(ctx, networkRetryBackoff) {
 					return nil, fmt.Errorf("request cancelled: %w", ctx.Err())
@@ -1071,7 +1119,7 @@ func (r *Router) ForwardChat(ctx context.Context, requestBody []byte, displayMod
 		}
 		if len(body) > maxUpstreamResp {
 			networkAttempts++
-			lastErr = fmt.Errorf("channel %s: upstream response too large", cand.Channel.Name)
+			setErr(cand.Channel.Name, cand.Route.UpstreamModel, fmt.Sprintf("channel %s: upstream response too large", cand.Channel.Name), fmt.Sprintf("upstream response too large (limit %d bytes)", maxUpstreamResp), 0)
 			r.recordChannelFail(&cand.Channel, 0)
 			excludedCh[cand.Channel.ID] = true
 			if networkAttempts >= maxNetworkAttempts {
@@ -1087,7 +1135,7 @@ func (r *Router) ForwardChat(ctx context.Context, requestBody []byte, displayMod
 			// 全部失败后原样透传上一条真实原因，避免被"无可用 Key/冷却中"覆盖。
 			networkAttempts++
 			lastNetworkErr = false
-			lastErr = fmt.Errorf("channel %s: upstream status %d: %s", cand.Channel.Name, code, truncate(string(body), 300))
+			setErr(cand.Channel.Name, cand.Route.UpstreamModel, fmt.Sprintf("channel %s: upstream status %d: %s", cand.Channel.Name, code, truncate(string(body), 300)), string(body), code)
 			r.recoverChannel(&cand.Channel)
 			r.markKeySuccess(key.ID) // Key 本身有效，只是没有该模型权限
 			excludedCh[cand.Channel.ID] = true
@@ -1108,7 +1156,7 @@ func (r *Router) ForwardChat(ctx context.Context, requestBody []byte, displayMod
 			bodyStr := truncate(string(body), 300)
 			networkAttempts++
 			lastNetworkErr = false // 上游已响应：非纯网络故障
-			lastErr = fmt.Errorf("channel %s: upstream status %d: %s", cand.Channel.Name, code, bodyStr)
+			setErr(cand.Channel.Name, cand.Route.UpstreamModel, fmt.Sprintf("channel %s: upstream status %d: %s", cand.Channel.Name, code, bodyStr), string(body), code)
 			if isQuotaExceeded(bodyStr) {
 				r.markKeyQuotaExhausted(key.ID) // 额度/欠费/过期：Key 级长冷却并持久化标记
 			} else if code == http.StatusTooManyRequests {
@@ -1126,7 +1174,7 @@ func (r *Router) ForwardChat(ctx context.Context, requestBody []byte, displayMod
 			// Key 无效：冷却该 Key，同渠道换 Key 重试
 			networkAttempts++
 			lastNetworkErr = false // 上游已响应 401：非纯网络故障
-			lastErr = fmt.Errorf("channel %s: unauthorized key", cand.Channel.Name)
+			setErr(cand.Channel.Name, cand.Route.UpstreamModel, fmt.Sprintf("channel %s: unauthorized key", cand.Channel.Name), string(body), code)
 			r.pen.PenalizeKeyWithProbe(key.ID, keyAuthPenalty, keyProbeInterval)
 			failedKeys[key.ID] = true
 			if networkAttempts >= maxNetworkAttempts {
@@ -1136,7 +1184,7 @@ func (r *Router) ForwardChat(ctx context.Context, requestBody []byte, displayMod
 		case code == http.StatusRequestTimeout || code >= http.StatusInternalServerError:
 			networkAttempts++
 			lastNetworkErr = false // 上游已响应 5xx：非纯网络故障
-			lastErr = fmt.Errorf("channel %s: upstream status %d: %s", cand.Channel.Name, code, truncate(string(body), 300))
+			setErr(cand.Channel.Name, cand.Route.UpstreamModel, fmt.Sprintf("channel %s: upstream status %d: %s", cand.Channel.Name, code, truncate(string(body), 300)), string(body), code)
 			r.recordChannelFail(&cand.Channel, 0)
 			excludedCh[cand.Channel.ID] = true
 			if networkAttempts >= maxNetworkAttempts {
@@ -1151,7 +1199,7 @@ func (r *Router) ForwardChat(ctx context.Context, requestBody []byte, displayMod
 			r.pen.DenyModel(cand.Channel.ID, displayModel, protoUnsupportedDeny)
 			r.recoverChannel(&cand.Channel)
 			excludedCh[cand.Channel.ID] = true
-			lastErr = fmt.Errorf("channel %s: model protocol unsupported (upstream 400)", cand.Channel.Name)
+			setErr(cand.Channel.Name, cand.Route.UpstreamModel, fmt.Sprintf("channel %s: model protocol unsupported (upstream 400)", cand.Channel.Name), string(body), code)
 			protoBody = body
 			protoCtype = resp.Headers["Content-Type"]
 			protoChannel = cand.Channel
@@ -1163,7 +1211,7 @@ func (r *Router) ForwardChat(ctx context.Context, requestBody []byte, displayMod
 			// 模型在该渠道不可用 → 故障转移
 			networkAttempts++
 			lastNetworkErr = false // 上游已响应：非纯网络故障
-			lastErr = fmt.Errorf("channel %s: upstream status %d: %s", cand.Channel.Name, code, truncate(string(body), 300))
+			setErr(cand.Channel.Name, cand.Route.UpstreamModel, fmt.Sprintf("channel %s: upstream status %d: %s", cand.Channel.Name, code, truncate(string(body), 300)), string(body), code)
 			excludedCh[cand.Channel.ID] = true
 			r.recoverChannel(&cand.Channel)
 			if networkAttempts >= maxNetworkAttempts {
@@ -1256,6 +1304,9 @@ func (r *Router) ForwardChatStream(ctx context.Context, requestBody []byte, disp
 	detProvided := false
 	networkAttempts := 0
 	maxNetworkAttempts := attemptBudget(cands)
+	setErr := func(chName, upstreamModel, summary, body string, status int) {
+		lastErr = routeErr(nil, nil, chName, upstreamModel, summary, body, status)
+	}
 
 	for {
 		// 客户端已断开：停止消耗失败转移预算。
@@ -1272,14 +1323,14 @@ func (r *Router) ForwardChatStream(ctx context.Context, requestBody []byte, disp
 			// 这是"该渠道的 Key 均被上游拒绝"的内部状态，不能覆盖真实原因，
 			// 否则客户端只会看到误导性的 "channel has no enabled key"。
 			if networkAttempts == 0 {
-				lastErr = fmt.Errorf("channel %s: %v", cand.Channel.Name, err)
+				setErr(cand.Channel.Name, cand.Route.UpstreamModel, fmt.Sprintf("channel %s: %v", cand.Channel.Name, err), err.Error(), 0)
 			}
 			excludedCh[cand.Channel.ID] = true
 			continue
 		}
 		adpt := adapter.Get(cand.Channel.Adapter)
 		if adpt == nil {
-			lastErr = fmt.Errorf("channel %s: adapter %q not registered", cand.Channel.Name, cand.Channel.Adapter)
+			setErr(cand.Channel.Name, cand.Route.UpstreamModel, fmt.Sprintf("channel %s: adapter %q not registered", cand.Channel.Name, cand.Channel.Adapter), fmt.Sprintf("adapter %q not registered", cand.Channel.Adapter), 0)
 			excludedCh[cand.Channel.ID] = true
 			continue
 		}
@@ -1300,7 +1351,7 @@ func (r *Router) ForwardChatStream(ctx context.Context, requestBody []byte, disp
 				// 网络/连接失败：代理/链路瞬时抖动时同渠道重试，未达上限前不排除渠道。
 				networkAttempts++
 				lastNetworkErr = true
-				lastErr = fmt.Errorf("channel %s: %v", cand.Channel.Name, err)
+				setErr(cand.Channel.Name, cand.Route.UpstreamModel, fmt.Sprintf("channel %s: %v", cand.Channel.Name, err), err.Error(), 0)
 				if countNetworkFail(networkFails, cand.Channel.ID) < networkRetryPerChannel {
 					if !pauseBeforeRetry(ctx, networkRetryBackoff) {
 						return nil, fmt.Errorf("request cancelled: %w", ctx.Err())
@@ -1323,7 +1374,7 @@ func (r *Router) ForwardChatStream(ctx context.Context, requestBody []byte, disp
 				// 确定性模型级错误（不在套餐 / 需走 /messages / 不支持该端点）：
 				// 先排除本渠道继续尝试其它候选，全部失败后再透传真实原因。
 				networkAttempts++
-				lastErr = fmt.Errorf("channel %s: upstream status %d: %s", cand.Channel.Name, code, bodyStr)
+				setErr(cand.Channel.Name, cand.Route.UpstreamModel, fmt.Sprintf("channel %s: upstream status %d: %s", cand.Channel.Name, code, bodyStr), string(se.Body), code)
 				r.recoverChannel(&cand.Channel)
 				r.markKeySuccess(key.ID)
 				excludedCh[cand.Channel.ID] = true
@@ -1342,7 +1393,7 @@ func (r *Router) ForwardChatStream(ctx context.Context, requestBody []byte, disp
 				r.pen.DenyModel(cand.Channel.ID, displayModel, protoUnsupportedDeny)
 				r.recoverChannel(&cand.Channel)
 				excludedCh[cand.Channel.ID] = true
-				lastErr = fmt.Errorf("channel %s: model protocol unsupported (upstream 400)", cand.Channel.Name)
+				setErr(cand.Channel.Name, cand.Route.UpstreamModel, fmt.Sprintf("channel %s: model protocol unsupported (upstream 400)", cand.Channel.Name), string(se.Body), code)
 				protoBody = se.Body
 				protoCtype = se.HeaderMap["Content-Type"]
 				protoChannel = cand.Channel
@@ -1353,7 +1404,7 @@ func (r *Router) ForwardChatStream(ctx context.Context, requestBody []byte, disp
 			case code == http.StatusTooManyRequests || code == http.StatusPaymentRequired || code == http.StatusForbidden:
 				// 429/402/403：账号级问题，按 Key 隔离冷却（不冷却整条渠道），并标记该 Key 失败
 				networkAttempts++
-				lastErr = fmt.Errorf("channel %s: upstream status %d: %s", cand.Channel.Name, code, bodyStr)
+				setErr(cand.Channel.Name, cand.Route.UpstreamModel, fmt.Sprintf("channel %s: upstream status %d: %s", cand.Channel.Name, code, bodyStr), string(se.Body), code)
 				if isQuotaExceeded(bodyStr) {
 					r.markKeyQuotaExhausted(key.ID)
 				} else if code == http.StatusTooManyRequests {
@@ -1365,20 +1416,20 @@ func (r *Router) ForwardChatStream(ctx context.Context, requestBody []byte, disp
 				failedKeys[key.ID] = true
 			case code == http.StatusUnauthorized:
 				networkAttempts++
-				lastErr = fmt.Errorf("channel %s: unauthorized key", cand.Channel.Name)
+				setErr(cand.Channel.Name, cand.Route.UpstreamModel, fmt.Sprintf("channel %s: unauthorized key", cand.Channel.Name), string(se.Body), code)
 				r.pen.PenalizeKeyWithProbe(key.ID, keyAuthPenalty, keyProbeInterval)
 				failedKeys[key.ID] = true
 			case code == http.StatusRequestTimeout || code >= http.StatusInternalServerError:
 				// 连接级/服务端故障：冷却整条渠道，指数退避
 				networkAttempts++
-				lastErr = fmt.Errorf("channel %s: upstream status %d: %s", cand.Channel.Name, code, bodyStr)
+				setErr(cand.Channel.Name, cand.Route.UpstreamModel, fmt.Sprintf("channel %s: upstream status %d: %s", cand.Channel.Name, code, bodyStr), string(se.Body), code)
 				r.recordChannelFail(&cand.Channel, 0)
 				excludedCh[cand.Channel.ID] = true
 			case code == http.StatusBadRequest || code == http.StatusNotFound:
 				// 400/404 多为"该模型在此渠道不可用/不认此协议"，属模型级问题：
 				// 与非流式一致，仅排除故障转移，不冷却整条渠道（避免拖累其上其它模型）
 				networkAttempts++
-				lastErr = fmt.Errorf("channel %s: upstream status %d: %s", cand.Channel.Name, code, bodyStr)
+				setErr(cand.Channel.Name, cand.Route.UpstreamModel, fmt.Sprintf("channel %s: upstream status %d: %s", cand.Channel.Name, code, bodyStr), string(se.Body), code)
 				r.recoverChannel(&cand.Channel)
 				excludedCh[cand.Channel.ID] = true
 			default:
@@ -1423,7 +1474,7 @@ func (r *Router) ForwardChatStream(ctx context.Context, requestBody []byte, disp
 			}
 			networkAttempts++
 			lastNetworkErr = true
-			lastErr = fmt.Errorf("channel %s: stream died before first event: %v", cand.Channel.Name, firstErr)
+			setErr(cand.Channel.Name, cand.Route.UpstreamModel, fmt.Sprintf("channel %s: stream died before first event: %v", cand.Channel.Name, firstErr), firstErr.Error(), 0)
 			if countNetworkFail(networkFails, cand.Channel.ID) < networkRetryPerChannel {
 				if !pauseBeforeRetry(ctx, networkRetryBackoff) {
 					return nil, fmt.Errorf("request cancelled: %w", ctx.Err())

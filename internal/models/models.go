@@ -52,8 +52,8 @@ type Channel struct {
 	CreatedAt     int64  `json:"created_at"`
 	UpdatedAt     int64  `json:"updated_at"`
 	// 仅列表接口填充，便于管理端展示规模
-	KeyCount   int    `json:"key_count"`
-	RouteCount int    `json:"route_count"`
+	KeyCount   int `json:"key_count"`
+	RouteCount int `json:"route_count"`
 }
 
 // ChannelKey 是渠道下的一个 API Key。
@@ -95,6 +95,7 @@ type ModelRoute struct {
 type RequestLog struct {
 	ID               int64  `json:"id"`
 	UserID           int64  `json:"user_id"`
+	UserEmail        string `json:"user_email,omitempty"` // 查询时联表填充，仅管理员全局视图展示
 	DisplayModel     string `json:"display_model"`
 	ChannelID        int64  `json:"channel_id"`
 	KeyID            int64  `json:"key_id"`
@@ -106,6 +107,8 @@ type RequestLog struct {
 	LatencyMS        int64  `json:"latency_ms"`
 	Status           string `json:"status"` // success / error
 	ErrorCode        string `json:"error_code"`
+	ErrorDetail      string `json:"error_detail,omitempty"`    // 脱敏后的完整报错详情（可能含截断标记）
+	UpstreamStatus   int    `json:"upstream_status,omitempty"` // 上游/网关错误对应的 HTTP 状态码
 	Stream           int    `json:"stream"`
 	CreatedAt        int64  `json:"created_at"`
 }

@@ -23,6 +23,16 @@ type Options struct {
 	Weight   int
 }
 
+// UpstreamHTTPError 记录上游 /v1/models 非 2xx 的完整响应，供调用方落请求日志。
+type UpstreamHTTPError struct {
+	StatusCode  int
+	ContentType string
+	Body        string
+	Message     string
+}
+
+func (e *UpstreamHTTPError) Error() string { return e.Message }
+
 // Result 拉取（同步）结果。
 type Result struct {
 	Total   int      `json:"total"`
@@ -66,9 +76,15 @@ func PullChannel(ctx context.Context, a *app.App, ch *models.Channel, opt Option
 		if resp.StatusCode >= 400 {
 			ct := resp.Headers["Content-Type"]
 			if strings.Contains(strings.ToLower(ct), "html") {
-				return nil, fmt.Errorf("upstream returned an HTML page (HTTP %d); check that base_url points to an API endpoint", resp.StatusCode)
+				return nil, &UpstreamHTTPError{
+					StatusCode: resp.StatusCode, ContentType: ct, Body: string(body),
+					Message: fmt.Sprintf("upstream returned an HTML page (HTTP %d); check that base_url points to an API endpoint", resp.StatusCode),
+				}
 			}
-			return nil, fmt.Errorf("upstream returned %d: %s", resp.StatusCode, truncate(string(body), 200))
+			return nil, &UpstreamHTTPError{
+				StatusCode: resp.StatusCode, ContentType: ct, Body: string(body),
+				Message: fmt.Sprintf("upstream returned %d: %s", resp.StatusCode, truncate(string(body), 200)),
+			}
 		}
 		infos, err = adapter.ParseModelList(body)
 		if err != nil {

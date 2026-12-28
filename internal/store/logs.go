@@ -9,11 +9,14 @@ import (
 	"llmstack/internal/models"
 )
 
-// queryLogSelect 附带渠道名（联表，仅查询用）
-const queryLogSelect = `lg.id, lg.user_id, lg.display_model, lg.channel_id, lg.key_id, COALESCE(ch.name,''), lg.upstream_model, lg.prompt_tokens, lg.completion_tokens, lg.total_tokens, lg.latency_ms, lg.status, lg.error_code, lg.stream, lg.created_at`
+// queryLogSelect 附带渠道名与所属用户邮箱（联表，仅查询用）
+const queryLogSelect = `lg.id, lg.user_id, COALESCE(u.email,''), lg.display_model, lg.channel_id, lg.key_id, COALESCE(ch.name,''), lg.upstream_model, lg.prompt_tokens, lg.completion_tokens, lg.total_tokens, lg.latency_ms, lg.status, lg.error_code, COALESCE(lg.error_detail,''), COALESCE(lg.upstream_status,0), lg.stream, lg.created_at`
+
+// logFromJoins 日志查询的联表部分（渠道 + 所属用户）。
+const logFromJoins = `request_logs lg LEFT JOIN channels ch ON ch.id = lg.channel_id LEFT JOIN users u ON u.id = lg.user_id`
 
 // insertLogCols 不含 id，交由 AUTOINCREMENT 分配。
-const insertLogCols = `user_id, display_model, channel_id, key_id, upstream_model, prompt_tokens, completion_tokens, total_tokens, latency_ms, status, error_code, stream, created_at, day_key, hour_key`
+const insertLogCols = `user_id, display_model, channel_id, key_id, upstream_model, prompt_tokens, completion_tokens, total_tokens, latency_ms, status, error_code, error_detail, upstream_status, stream, created_at, day_key, hour_key`
 
 // LogFilter 请求日志查询条件。
 type LogFilter struct {
@@ -25,6 +28,10 @@ type LogFilter struct {
 	Offset       int
 	Limit        int
 	OwnerID      *int64 // 非空时只返回该用户的日志
+	// UserID/Email 是管理员显式筛选条件（OwnerID 为空时生效）。
+	// OwnerID 有值时忽略这两个字段，保证普通用户无法越权。
+	UserID int64
+	Email  string
 }
 
 // InsertLogs 批量写入请求日志（供异步 logbus 调用）。
@@ -33,17 +40,17 @@ func InsertLogs(db *sql.DB, logs []*models.RequestLog) error {
 		return nil
 	}
 	var sb strings.Builder
-	args := make([]any, 0, len(logs)*15)
+	args := make([]any, 0, len(logs)*17)
 	sb.WriteString(`INSERT INTO request_logs (` + insertLogCols + `) VALUES `)
 	for i, l := range logs {
 		if i > 0 {
 			sb.WriteString(",")
 		}
-		sb.WriteString("(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
+		sb.WriteString("(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
 		day, hour := logBucketKeys(l.CreatedAt)
 		args = append(args, l.UserID, l.DisplayModel, l.ChannelID, l.KeyID, l.UpstreamModel,
 			l.PromptTokens, l.CompletionTokens, l.TotalTokens, l.LatencyMS,
-			l.Status, l.ErrorCode, l.Stream, l.CreatedAt, day, hour)
+			l.Status, l.ErrorCode, SanitizeErrorDetail(l.ErrorDetail), l.UpstreamStatus, l.Stream, l.CreatedAt, day, hour)
 	}
 	_, err := db.Exec(sb.String(), args...)
 	return err
@@ -82,13 +89,19 @@ func QueryLogs(db *sql.DB, f LogFilter) ([]*models.RequestLog, error) {
 	if f.OwnerID != nil {
 		where = append(where, "lg.user_id = ?")
 		args = append(args, *f.OwnerID)
+	} else if f.UserID > 0 {
+		where = append(where, "lg.user_id = ?")
+		args = append(args, f.UserID)
+	} else if email := strings.ToLower(strings.TrimSpace(f.Email)); email != "" {
+		where = append(where, "u.email = ?")
+		args = append(args, email)
 	}
 	limit := f.Limit
 	if limit <= 0 || limit > 500 {
 		limit = 50
 	}
-	q := fmt.Sprintf(`SELECT %s FROM request_logs lg LEFT JOIN channels ch ON ch.id = lg.channel_id WHERE %s ORDER BY lg.id DESC LIMIT ? OFFSET ?`,
-		queryLogSelect, strings.Join(where, " AND "))
+	q := fmt.Sprintf(`SELECT %s FROM %s WHERE %s ORDER BY lg.id DESC LIMIT ? OFFSET ?`,
+		queryLogSelect, logFromJoins, strings.Join(where, " AND "))
 	args = append(args, limit, f.Offset)
 	rows, err := db.Query(q, args...)
 	if err != nil {
@@ -98,9 +111,9 @@ func QueryLogs(db *sql.DB, f LogFilter) ([]*models.RequestLog, error) {
 	var out []*models.RequestLog
 	for rows.Next() {
 		l := &models.RequestLog{}
-		if err := rows.Scan(&l.ID, &l.UserID, &l.DisplayModel, &l.ChannelID, &l.KeyID, &l.ChannelName, &l.UpstreamModel,
+		if err := rows.Scan(&l.ID, &l.UserID, &l.UserEmail, &l.DisplayModel, &l.ChannelID, &l.KeyID, &l.ChannelName, &l.UpstreamModel,
 			&l.PromptTokens, &l.CompletionTokens, &l.TotalTokens, &l.LatencyMS,
-			&l.Status, &l.ErrorCode, &l.Stream, &l.CreatedAt); err != nil {
+			&l.Status, &l.ErrorCode, &l.ErrorDetail, &l.UpstreamStatus, &l.Stream, &l.CreatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, l)
@@ -113,31 +126,37 @@ func CountLogs(db *sql.DB, f LogFilter) (int64, error) {
 	where := []string{"1=1"}
 	args := []any{}
 	if f.DisplayModel != "" {
-		where = append(where, "display_model = ?")
+		where = append(where, "lg.display_model = ?")
 		args = append(args, f.DisplayModel)
 	}
 	if f.Status != "" {
-		where = append(where, "status = ?")
+		where = append(where, "lg.status = ?")
 		args = append(args, f.Status)
 	}
 	if f.ChannelID > 0 {
-		where = append(where, "channel_id = ?")
+		where = append(where, "lg.channel_id = ?")
 		args = append(args, f.ChannelID)
 	}
 	if f.From > 0 {
-		where = append(where, "created_at >= ?")
+		where = append(where, "lg.created_at >= ?")
 		args = append(args, f.From)
 	}
 	if f.To > 0 {
-		where = append(where, "created_at <= ?")
+		where = append(where, "lg.created_at <= ?")
 		args = append(args, f.To)
 	}
 	if f.OwnerID != nil {
-		where = append(where, "user_id = ?")
+		where = append(where, "lg.user_id = ?")
 		args = append(args, *f.OwnerID)
+	} else if f.UserID > 0 {
+		where = append(where, "lg.user_id = ?")
+		args = append(args, f.UserID)
+	} else if email := strings.ToLower(strings.TrimSpace(f.Email)); email != "" {
+		where = append(where, "u.email = ?")
+		args = append(args, email)
 	}
 	var n int64
-	err := db.QueryRow(`SELECT COUNT(*) FROM request_logs WHERE `+strings.Join(where, " AND "), args...).Scan(&n)
+	err := db.QueryRow(`SELECT COUNT(*) FROM request_logs lg LEFT JOIN users u ON u.id = lg.user_id WHERE `+strings.Join(where, " AND "), args...).Scan(&n)
 	return n, err
 }
 
@@ -484,8 +503,7 @@ func RecentFailuresFor(db *sql.DB, n int, ownerID int64) ([]*models.RequestLog, 
 	if n <= 0 || n > 50 {
 		n = 10
 	}
-	q := `SELECT ` + queryLogSelect + ` FROM request_logs lg
-		LEFT JOIN channels ch ON ch.id = lg.channel_id
+	q := `SELECT ` + queryLogSelect + ` FROM ` + logFromJoins + `
 		WHERE lg.status != 'success'`
 	args := []any{}
 	if ownerID >= 0 {
@@ -502,9 +520,9 @@ func RecentFailuresFor(db *sql.DB, n int, ownerID int64) ([]*models.RequestLog, 
 	var out []*models.RequestLog
 	for rows.Next() {
 		l := &models.RequestLog{}
-		if err := rows.Scan(&l.ID, &l.UserID, &l.DisplayModel, &l.ChannelID, &l.KeyID, &l.ChannelName, &l.UpstreamModel,
+		if err := rows.Scan(&l.ID, &l.UserID, &l.UserEmail, &l.DisplayModel, &l.ChannelID, &l.KeyID, &l.ChannelName, &l.UpstreamModel,
 			&l.PromptTokens, &l.CompletionTokens, &l.TotalTokens, &l.LatencyMS,
-			&l.Status, &l.ErrorCode, &l.Stream, &l.CreatedAt); err != nil {
+			&l.Status, &l.ErrorCode, &l.ErrorDetail, &l.UpstreamStatus, &l.Stream, &l.CreatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, l)

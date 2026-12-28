@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"io"
+	"strings"
 	"testing"
 	"time"
 
@@ -132,6 +133,42 @@ func TestTickPropagatesPullError(t *testing.T) {
 	res := p.SyncNow()
 	if res["errored"] != 1 {
 		t.Fatalf("errored = %v want 1", res["errored"])
+	}
+}
+
+// 模型拉取失败（上游返回完整错误体）必须落请求日志，含状态码与完整错误体。
+func TestTickRecordsPullFailureLogWithFullBody(t *testing.T) {
+	adapter.Register(&fakeAdapter{
+		name: "testpull-html",
+		mk: func() *adapter.Response {
+			body := `<!doctype html><html><body>bad gateway detail-token ` + strings.Repeat("x", 400) + `</body></html>`
+			return &adapter.Response{
+				StatusCode: 502,
+				Body:       io.NopCloser(strings.NewReader(body)),
+				Headers:    map[string]string{"Content-Type": "text/html"},
+			}
+		},
+	})
+	p, _, db := newPuller(t, func(a *app.App) {
+		chID, _ := store.CreateChannel(a.DB, &models.Channel{Name: "badhtml", BaseURL: "http://upstream", Adapter: "testpull-html", Weight: 1, TimeoutMS: 1000, Enabled: 1, HealthState: "healthy"})
+		enc, _ := a.Secret.Encrypt("key")
+		_ = store.AddChannelKeys(a.DB, chID, []store.KeyInput{{Name: "k", Encrypted: enc}})
+	})
+	res := p.SyncNow()
+	if res["errored"] != 1 {
+		t.Fatalf("errored = %v want 1", res["errored"])
+	}
+	logs, err := store.QueryLogs(db, store.LogFilter{Limit: 10})
+	if err != nil || len(logs) != 1 {
+		t.Fatalf("failure log missing: %+v err=%v", logs, err)
+	}
+	got := logs[0]
+	if got.ErrorCode != "model_pull_failed" || got.UpstreamStatus != 502 {
+		t.Fatalf("pull failure fields wrong: %+v", got)
+	}
+	if !strings.Contains(got.ErrorDetail, "<!doctype html>") || !strings.Contains(got.ErrorDetail, "detail-token") ||
+		!strings.Contains(got.ErrorDetail, strings.Repeat("x", 350)) || !strings.Contains(got.ErrorDetail, "channel=badhtml") {
+		t.Fatalf("pull failure detail incomplete: %s", got.ErrorDetail)
 	}
 }
 

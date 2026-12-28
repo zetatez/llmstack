@@ -37,6 +37,7 @@ flowchart LR
 - **One API, many providers**: OpenAI-compatible endpoints, Anthropic Messages passthrough, audio and realtime WebSocket APIs.
 - **Smart routing**: channels are selected by priority and weighted within a tier; each channel rotates through a multi-key pool, retries other keys and fails over to the next channel.
 - **Multi-user**: email verification, invite codes and admin approval; shared channels/routes/key pools with per-user gateway tokens and request logs.
+- **Debuggable logs**: request logs keep the full sanitized error detail (upstream response body, HTTP status, network/stream failure reason) up to 64KB, viewable and copyable from the Logs page.
 - **Secure and simple**: encrypted upstream keys and tokens, hashed passwords/sessions, SQLite storage and an embedded Vue admin console.
 
 ## Quick start

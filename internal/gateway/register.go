@@ -26,8 +26,8 @@ import (
 // 注意：gate 组路径由调用方传入（cfg.GatewayPrefix + "v1"）。
 // rl 为按用户限流器（可为 nil/禁用）。
 func Register(v1 *gin.RouterGroup, a *app.App, bus *logbus.Bus, pen *router.Penalizer, rl *RateLimiter) {
-	v1.Use(gatewayAuth(a, rl))
-	v1.GET("/models", handleListModels(a))
+	v1.Use(gatewayAuth(a, rl, bus))
+	v1.GET("/models", handleListModels(a, bus))
 	v1.POST("/chat/completions", handleForward(a, bus, pen, "/v1/chat/completions"))
 	// Anthropic Messages 入口：Claude 系列在 commandcode 等上游只接受 /messages 形态，
 	// 请求/响应原样透传（路由层只重写 model），鉴权同时接受 Bearer 与 x-api-key。
@@ -67,7 +67,15 @@ func writeError(c *gin.Context, status int, message, typ string) {
 }
 
 // gatewayAuth 校验 Bearer sk-xxx 令牌（gateway_tokens.token_hash）并施加限流。
-func gatewayAuth(a *app.App, rl *RateLimiter) gin.HandlerFunc {
+func gatewayAuth(a *app.App, rl *RateLimiter, bus *logbus.Bus) gin.HandlerFunc {
+	authFail := func(c *gin.Context, status int, code, detail string) {
+		if bus != nil {
+			le := &models.RequestLog{UserID: tokenOwnerID(c), DisplayModel: c.Query("model"), CreatedAt: models.Now()}
+			le.ErrorCode = code
+			setErrorDetail(le, status, detail)
+			bus.Write(le)
+		}
+	}
 	return func(c *gin.Context) {
 		token := bearerValue(c.GetHeader("Authorization"))
 		if token == "" && strings.HasSuffix(c.Request.URL.Path, "/messages") {
@@ -80,6 +88,7 @@ func gatewayAuth(a *app.App, rl *RateLimiter) gin.HandlerFunc {
 			token = c.Query("api_key")
 		}
 		if token == "" {
+			authFail(c, http.StatusUnauthorized, "auth_failed", fmt.Sprintf("missing Authorization header on %s %s", c.Request.Method, c.Request.URL.Path))
 			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{
 				"error": gin.H{"message": "missing Authorization: Bearer <sk-xxx>", "type": "unauthorized"},
 			})
@@ -90,12 +99,14 @@ func gatewayAuth(a *app.App, rl *RateLimiter) gin.HandlerFunc {
 		if strings.HasPrefix(token, "ek_") {
 			// 会话令牌仅用于 WebSocket 握手，避免被当作长期 API Key 复用。
 			if !websocket.IsWebSocketUpgrade(c.Request) {
+				authFail(c, http.StatusUnauthorized, "auth_failed", "session token is only valid for websocket upgrades")
 				c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": gin.H{"message": "session token is only valid for websocket upgrades", "type": "unauthorized"}})
 				return
 			}
 			var ok bool
 			gwToken, sessionModel, ok = resolveEphemeralSession(a.DB, token)
 			if !ok {
+				authFail(c, http.StatusUnauthorized, "auth_failed", "invalid or expired session token")
 				c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": gin.H{"message": "invalid or expired session token", "type": "unauthorized"}})
 				return
 			}
@@ -104,6 +115,12 @@ func gatewayAuth(a *app.App, rl *RateLimiter) gin.HandlerFunc {
 			var err error
 			gwToken, err = a.LookupGatewayToken(app.HashToken(token))
 			if err != nil {
+				if bus != nil {
+					le := &models.RequestLog{UserID: 0, DisplayModel: c.Query("model"), CreatedAt: models.Now()}
+					setRouteError(le, err, http.StatusInternalServerError)
+					le.ErrorCode = "auth_lookup_failed"
+					bus.Write(le)
+				}
 				c.AbortWithStatusJSON(http.StatusInternalServerError, gin.H{"error": gin.H{"message": "internal error", "type": "internal_error"}})
 				return
 			}
@@ -111,15 +128,19 @@ func gatewayAuth(a *app.App, rl *RateLimiter) gin.HandlerFunc {
 		// 缓存命中时有效期由应用层再校验一次，避免 TTL 窗口内使用已过期令牌。
 		if gwToken == nil || gwToken.Enabled != 1 ||
 			(gwToken.ExpiresAt != 0 && gwToken.ExpiresAt <= models.Now()) {
+			authFail(c, http.StatusUnauthorized, "auth_failed", "invalid or disabled token")
 			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{
 				"error": gin.H{"message": "invalid or disabled token", "type": "unauthorized"},
 			})
 			return
 		}
+		// 先写入令牌上下文，保证限流失败日志也能归属到正确用户。
+		c.Set(ctxTokenKey, gwToken)
 		// 按归属用户限流（多令牌共享同一额度）：并发覆盖整条请求（含流式），QPS 秒窗口计数
 		if rl != nil && rl.Enabled() {
 			limitKey := gwToken.UserID
 			if !rl.Acquire(limitKey) {
+				authFail(c, http.StatusTooManyRequests, "rate_limited", "rate limit exceeded: too many concurrent requests")
 				c.AbortWithStatusJSON(http.StatusTooManyRequests, gin.H{
 					"error": gin.H{"message": "too many concurrent requests, please retry later", "type": "rate_limit_exceeded"},
 				})
@@ -127,6 +148,7 @@ func gatewayAuth(a *app.App, rl *RateLimiter) gin.HandlerFunc {
 			}
 			defer rl.Release(limitKey)
 			if !rl.AllowQPS(limitKey) {
+				authFail(c, http.StatusTooManyRequests, "rate_limited", "rate limit exceeded: QPS limit")
 				c.AbortWithStatusJSON(http.StatusTooManyRequests, gin.H{
 					"error": gin.H{"message": "rate limit exceeded, please slow down", "type": "rate_limit_exceeded"},
 				})
@@ -136,7 +158,6 @@ func gatewayAuth(a *app.App, rl *RateLimiter) gin.HandlerFunc {
 		if !strings.HasPrefix(token, "ek_") {
 			touchGatewayToken(a.DB, gwToken.ID)
 		}
-		c.Set(ctxTokenKey, gwToken)
 		c.Next()
 	}
 }
@@ -193,7 +214,7 @@ func buildPassHeaders(h http.Header) map[string]string {
 	return out
 }
 
-func handleListModels(a *app.App) gin.HandlerFunc {
+func handleListModels(a *app.App, bus *logbus.Bus) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		// 渠道、路由与上游 Key 池均为全局共享，模型列表同样不按令牌归属用户过滤。
 		rows, err := a.DB.Query(`
@@ -204,6 +225,12 @@ func handleListModels(a *app.App) gin.HandlerFunc {
 					WHERE ck.channel_id = ch.id AND ck.enabled = 1)
 			ORDER BY mr.display_name`)
 		if err != nil {
+			if bus != nil {
+				le := &models.RequestLog{UserID: tokenOwnerID(c), DisplayModel: "models", CreatedAt: models.Now()}
+				setRouteError(le, err, http.StatusInternalServerError)
+				le.ErrorCode = "models_query_failed"
+				bus.Write(le)
+			}
 			writeError(c, http.StatusInternalServerError, "query models failed", "server_error")
 			return
 		}
@@ -212,6 +239,12 @@ func handleListModels(a *app.App) gin.HandlerFunc {
 		for rows.Next() {
 			var name string
 			if err := rows.Scan(&name); err != nil {
+				if bus != nil {
+					le := &models.RequestLog{UserID: tokenOwnerID(c), DisplayModel: "models", CreatedAt: models.Now()}
+					setRouteError(le, err, http.StatusInternalServerError)
+					le.ErrorCode = "models_scan_failed"
+					bus.Write(le)
+				}
 				writeError(c, http.StatusInternalServerError, "scan models failed", "server_error")
 				return
 			}
@@ -229,10 +262,16 @@ func handleForward(a *app.App, bus *logbus.Bus, pen *router.Penalizer, upstreamP
 	return func(c *gin.Context) {
 		body, err := io.ReadAll(io.LimitReader(c.Request.Body, maxRequestBody+1))
 		if err != nil {
+			le := &models.RequestLog{UserID: tokenOwnerID(c), CreatedAt: models.Now(), ErrorCode: "bad_request"}
+			setErrorDetail(le, http.StatusBadRequest, "read body failed: "+err.Error())
+			bus.Write(le)
 			writeError(c, http.StatusBadRequest, "read body failed", "invalid_request_error")
 			return
 		}
 		if len(body) > maxRequestBody {
+			le := &models.RequestLog{UserID: tokenOwnerID(c), CreatedAt: models.Now(), ErrorCode: "request_too_large"}
+			setErrorDetail(le, http.StatusRequestEntityTooLarge, fmt.Sprintf("request body too large: %d bytes (limit %d)", len(body), maxRequestBody))
+			bus.Write(le)
 			c.JSON(http.StatusRequestEntityTooLarge, gin.H{
 				"error": gin.H{"message": "request body too large", "type": "invalid_request_error"},
 			})
@@ -243,6 +282,13 @@ func handleForward(a *app.App, bus *logbus.Bus, pen *router.Penalizer, upstreamP
 			Stream bool   `json:"stream"`
 		}
 		if err := json.Unmarshal(body, &meta); err != nil || meta.Model == "" {
+			detail := "missing valid model field"
+			if err != nil {
+				detail = "invalid JSON request body: " + err.Error()
+			}
+			le := &models.RequestLog{UserID: tokenOwnerID(c), CreatedAt: models.Now(), ErrorCode: "invalid_request"}
+			setErrorDetail(le, http.StatusBadRequest, detail)
+			bus.Write(le)
 			c.JSON(http.StatusBadRequest, gin.H{
 				"error": gin.H{"message": "missing valid model field", "type": "invalid_request_error"},
 			})
@@ -303,9 +349,10 @@ func handlePlainRoute(c *gin.Context, a *app.App, bus *logbus.Bus, rt *router.Ro
 		logEntry.ChannelID = res.Channel.ID
 		logEntry.KeyID = res.KeyID
 		logEntry.UpstreamModel = res.Route.UpstreamModel
-		logEntry.Status = successOrError(res.StatusCode)
-		if logEntry.Status == "error" {
-			logEntry.ErrorCode = http.StatusText(res.StatusCode)
+		if successOrError(res.StatusCode) == "error" {
+			setPassthroughError(logEntry, res.StatusCode, contentType(res), res.Body)
+		} else {
+			logEntry.Status = "success"
 		}
 		parseUsage(res.Body, logEntry)
 		finalizeLog(a, bus, logEntry)
@@ -315,8 +362,7 @@ func handlePlainRoute(c *gin.Context, a *app.App, bus *logbus.Bus, rt *router.Ro
 		c.Data(res.StatusCode, contentType(res), res.Body)
 		return
 	}
-	logEntry.Status = "error"
-	logEntry.ErrorCode = oneLine(ferr.Error(), 200) // 单行：渠道 + 原因（如 channel opencode: upstream 403 ...）
+	setRouteError(logEntry, ferr, 0)
 	finalizeLog(a, bus, logEntry)
 	code, msg := mapRouteError(ferr, model)
 	if retryAfter := retryAfterFor(code); retryAfter != "" {
@@ -342,8 +388,7 @@ func handleStreamRoute(c *gin.Context, a *app.App, bus *logbus.Bus, rt *router.R
 	logEntry.LatencyMS = time.Since(start).Milliseconds()
 
 	if ferr != nil {
-		logEntry.Status = "error"
-		logEntry.ErrorCode = oneLine(ferr.Error(), 200)
+		setRouteError(logEntry, ferr, 0)
 		finalizeLog(a, bus, logEntry)
 		code, msg := mapRouteError(ferr, model)
 		if ra := retryAfterFor(code); ra != "" {
@@ -360,9 +405,10 @@ func handleStreamRoute(c *gin.Context, a *app.App, bus *logbus.Bus, rt *router.R
 	}
 	if sr.Passthrough != nil {
 		// 上游非 2xx 透传（原始错误体，非 SSE）
-		logEntry.Status = successOrError(sr.StatusCode)
-		if logEntry.Status == "error" {
-			logEntry.ErrorCode = http.StatusText(sr.StatusCode)
+		if successOrError(sr.StatusCode) == "error" {
+			setPassthroughError(logEntry, sr.StatusCode, sr.ContentType, sr.Passthrough)
+		} else {
+			logEntry.Status = "success"
 		}
 		finalizeLog(a, bus, logEntry)
 		if logEntry.Status == "success" {
@@ -422,7 +468,7 @@ func handleStreamRoute(c *gin.Context, a *app.App, bus *logbus.Bus, rt *router.R
 				break
 			}
 			// 上游流中断（客户仍在）：给客户端明确信号；已消耗的 token 照常计费。
-			logEntry.Status = "error"
+			setErrorDetail(logEntry, http.StatusBadGateway, fmt.Sprintf("upstream stream interrupted (%s via %s): %v", logEntry.DisplayModel, sr.Channel.Name, rerr))
 			logEntry.ErrorCode = "stream_interrupted"
 			log.Printf("gateway: upstream stream interrupted (%s via %s): %v",
 				logEntry.DisplayModel, sr.Channel.Name, rerr)
@@ -439,6 +485,10 @@ func handleStreamRoute(c *gin.Context, a *app.App, bus *logbus.Bus, rt *router.R
 	}
 	if clientGone {
 		log.Printf("gateway: sse client disconnected early (%s)", logEntry.DisplayModel)
+		if logEntry.Status == "success" {
+			setErrorDetail(logEntry, 0, fmt.Sprintf("client disconnected early while streaming model %s", logEntry.DisplayModel))
+			logEntry.ErrorCode = "client_disconnected"
+		}
 	}
 	_ = sr.Stream.Close()
 	parseUsageFromSSE(usageBuf.Bytes(), logEntry)

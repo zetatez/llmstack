@@ -6,6 +6,7 @@ package puller
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -285,6 +286,7 @@ func (p *Puller) tick() map[string]any {
 		if err != nil {
 			creErr++
 			log.Printf("puller: channel %q: %v", ch.Name, err)
+			p.recordPullFailure(ch, err)
 			continue
 		}
 		created += res.Created
@@ -311,6 +313,33 @@ func (p *Puller) tick() map[string]any {
 		_ = a.SetSetting("model_pull_last", string(b))
 	}
 	return last
+}
+
+// recordPullFailure 把渠道模型拉取失败写入请求日志（完整错误体经 store 脱敏/截断）。
+func (p *Puller) recordPullFailure(ch *models.Channel, err error) {
+	status := 0
+	detail := err.Error()
+	var ue *modelpull.UpstreamHTTPError
+	if errors.As(err, &ue) {
+		status = ue.StatusCode
+		if ue.Body != "" {
+			detail = ue.Body
+		}
+	}
+	detail = fmt.Sprintf("channel=%s base_url=%s adapter=%s\n%s", ch.Name, ch.BaseURL, ch.Adapter, detail)
+	le := &models.RequestLog{
+		UserID:         ch.UserID,
+		DisplayModel:   "model_sync",
+		ChannelID:      ch.ID,
+		UpstreamStatus: status,
+		Status:         "error",
+		ErrorCode:      "model_pull_failed",
+		ErrorDetail:    detail,
+		CreatedAt:      models.Now(),
+	}
+	if ierr := store.InsertLogs(p.a.DB, []*models.RequestLog{le}); ierr != nil {
+		log.Printf("puller: record failure log: %v", ierr)
+	}
 }
 
 func (p *Puller) intervalMin() int {

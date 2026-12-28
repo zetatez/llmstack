@@ -43,19 +43,23 @@ func handleResponses(a *app.App, bus *logbus.Bus, pen *router.Penalizer) gin.Han
 	return func(c *gin.Context) {
 		body, err := io.ReadAll(io.LimitReader(c.Request.Body, maxRequestBody+1))
 		if err != nil {
+			logFailure(a, bus, &models.RequestLog{UserID: tokenOwnerID(c), DisplayModel: "responses", CreatedAt: models.Now(), ErrorCode: "bad_request"}, http.StatusBadRequest, "read body failed: "+err.Error())
 			writeError(c, http.StatusBadRequest, "read body failed", "invalid_request_error")
 			return
 		}
 		if len(body) > maxRequestBody {
+			logFailure(a, bus, &models.RequestLog{UserID: tokenOwnerID(c), DisplayModel: "responses", CreatedAt: models.Now(), ErrorCode: "request_too_large"}, http.StatusRequestEntityTooLarge, fmt.Sprintf("request body too large: %d bytes (limit %d)", len(body), maxRequestBody))
 			writeError(c, http.StatusRequestEntityTooLarge, "request body too large", "invalid_request_error")
 			return
 		}
 		var rb responsesBody
 		if err := json.Unmarshal(body, &rb); err != nil {
+			logFailure(a, bus, &models.RequestLog{UserID: tokenOwnerID(c), DisplayModel: "responses", CreatedAt: models.Now(), ErrorCode: "invalid_request"}, http.StatusBadRequest, "invalid responses request: "+err.Error())
 			c.JSON(http.StatusBadRequest, gin.H{"error": gin.H{"message": "invalid responses request", "type": "invalid_request_error"}})
 			return
 		}
 		if rb.Model == "" {
+			logFailure(a, bus, &models.RequestLog{UserID: tokenOwnerID(c), DisplayModel: "responses", CreatedAt: models.Now(), ErrorCode: "invalid_request"}, http.StatusBadRequest, "missing model")
 			c.JSON(http.StatusBadRequest, gin.H{"error": gin.H{"message": "missing model", "type": "invalid_request_error"}})
 			return
 		}
@@ -78,8 +82,8 @@ func handleResponses(a *app.App, bus *logbus.Bus, pen *router.Penalizer) gin.Han
 		// 翻译 Responses 请求 → 内部 chat 请求体
 		chatBody, merr := responsesToChat(rb)
 		if merr != nil {
-			logEntry.Status = "error"
 			logEntry.ErrorCode = oneLine(merr.Error(), 200)
+			setErrorDetail(logEntry, http.StatusBadRequest, merr.Error())
 			finalizeLog(a, bus, logEntry)
 			c.JSON(http.StatusBadRequest, gin.H{"error": gin.H{"message": merr.Error(), "type": "invalid_request_error"}})
 			return
@@ -103,9 +107,10 @@ func responsesPlain(c *gin.Context, a *app.App, bus *logbus.Bus, rt *router.Rout
 		logEntry.ChannelID = res.Channel.ID
 		logEntry.KeyID = res.KeyID
 		logEntry.UpstreamModel = res.Route.UpstreamModel
-		logEntry.Status = successOrError(res.StatusCode)
-		if logEntry.Status == "error" {
-			logEntry.ErrorCode = http.StatusText(res.StatusCode)
+		if successOrError(res.StatusCode) == "error" {
+			setPassthroughError(logEntry, res.StatusCode, res.ContentType, res.Body)
+		} else {
+			logEntry.Status = "success"
 		}
 		ct := res.ContentType
 		if ct == "" {
@@ -127,8 +132,7 @@ func responsesPlain(c *gin.Context, a *app.App, bus *logbus.Bus, rt *router.Rout
 		return
 	}
 
-	logEntry.Status = "error"
-	logEntry.ErrorCode = oneLine(ferr.Error(), 200)
+	setRouteError(logEntry, ferr, 0)
 	finalizeLog(a, bus, logEntry)
 	code, msg := mapRouteError(ferr, model)
 	if ra := retryAfterFor(code); ra != "" {
@@ -144,8 +148,7 @@ func responsesStream(c *gin.Context, a *app.App, bus *logbus.Bus, rt *router.Rou
 	logEntry.LatencyMS = time.Since(start).Milliseconds()
 
 	if ferr != nil {
-		logEntry.Status = "error"
-		logEntry.ErrorCode = oneLine(ferr.Error(), 200)
+		setRouteError(logEntry, ferr, 0)
 		finalizeLog(a, bus, logEntry)
 		code, msg := mapRouteError(ferr, model)
 		if ra := retryAfterFor(code); ra != "" {
@@ -155,9 +158,10 @@ func responsesStream(c *gin.Context, a *app.App, bus *logbus.Bus, rt *router.Rou
 		return
 	}
 	if sr.Passthrough != nil {
-		logEntry.Status = successOrError(sr.StatusCode)
-		if logEntry.Status == "error" {
-			logEntry.ErrorCode = http.StatusText(sr.StatusCode)
+		if successOrError(sr.StatusCode) == "error" {
+			setPassthroughError(logEntry, sr.StatusCode, sr.ContentType, sr.Passthrough)
+		} else {
+			logEntry.Status = "success"
 		}
 		finalizeLog(a, bus, logEntry)
 		if logEntry.Status == "success" {
@@ -213,6 +217,7 @@ func responsesStream(c *gin.Context, a *app.App, bus *logbus.Bus, rt *router.Rou
 		frameOverflow = true
 		logEntry.Status = "error"
 		logEntry.ErrorCode = "upstream_frame_too_large"
+		setErrorDetail(logEntry, http.StatusBadGateway, fmt.Sprintf("upstream SSE frame exceeded %d bytes (model %s)", maxResponsesFrameBytes, model))
 		log.Printf("gateway: upstream SSE frame exceeded %d bytes (model %s)",
 			maxResponsesFrameBytes, model)
 		sw.emit("response.failed", map[string]any{"type": "response.failed", "response": baseResponse(respID, model, sr.Route.UpstreamModel, statusFailed)})
@@ -277,6 +282,7 @@ func responsesStream(c *gin.Context, a *app.App, bus *logbus.Bus, rt *router.Rou
 			}
 			logEntry.Status = "error"
 			logEntry.ErrorCode = "stream_interrupted"
+			setErrorDetail(logEntry, http.StatusBadGateway, fmt.Sprintf("upstream stream interrupted (%s via %s): %v", model, sr.Channel.Name, rerr))
 			log.Printf("gateway: upstream stream interrupted (%s via %s): %v",
 				model, sr.Channel.Name, rerr)
 			if rt.RecordStreamInterruption(&sr.Channel) {
@@ -296,6 +302,7 @@ func responsesStream(c *gin.Context, a *app.App, bus *logbus.Bus, rt *router.Rou
 		// 否则 SDK 等不到 completed/failed 会挂起或误判。对已断开的对端，写失败也无害。
 		logEntry.Status = "error"
 		logEntry.ErrorCode = "stream_interrupted"
+		setErrorDetail(logEntry, http.StatusBadGateway, fmt.Sprintf("client disconnected or server stopped while streaming model %s", model))
 		if !frameOverflow {
 			sw.emit("response.failed", map[string]any{
 				"type": "response.failed", "response": baseResponse(respID, model, sr.Route.UpstreamModel, statusFailed),

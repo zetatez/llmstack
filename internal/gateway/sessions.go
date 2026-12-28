@@ -95,6 +95,15 @@ func handleRealtimeSession(a *app.App, bus *logbus.Bus) gin.HandlerFunc {
 			InputAudioFormat string `json:"input_audio_format"`
 		}
 		if err := c.ShouldBindJSON(&body); err != nil || strings.TrimSpace(body.Model) == "" {
+			detail := "missing valid model field"
+			if err != nil {
+				detail = "invalid JSON request body: " + err.Error()
+			}
+			if bus != nil {
+				le := &models.RequestLog{UserID: tokenOwnerID(c), DisplayModel: "realtime.session", CreatedAt: models.Now(), ErrorCode: "invalid_request"}
+				setErrorDetail(le, http.StatusBadRequest, detail)
+				bus.Write(le)
+			}
 			c.JSON(http.StatusBadRequest, gin.H{"error": gin.H{"message": "missing valid model field", "type": "invalid_request_error"}})
 			return
 		}
@@ -106,6 +115,11 @@ func handleRealtimeSession(a *app.App, bus *logbus.Bus) gin.HandlerFunc {
 		}
 		id, secret, exp, err := createEphemeralSession(gwToken.ID, body.Model, kind)
 		if err != nil {
+			if bus != nil {
+				le := &models.RequestLog{UserID: gwToken.UserID, DisplayModel: body.Model, CreatedAt: models.Now(), ErrorCode: "session_create_failed"}
+				setErrorDetail(le, http.StatusInternalServerError, err.Error())
+				bus.Write(le)
+			}
 			c.JSON(http.StatusInternalServerError, gin.H{"error": gin.H{"message": err.Error(), "type": "internal_error"}})
 			return
 		}

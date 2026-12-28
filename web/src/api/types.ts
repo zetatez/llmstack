@@ -70,6 +70,9 @@ export interface GatewayToken {
 
 export interface RequestLog {
   id: number
+  user_id?: number
+  /** 管理员全局视图下由后端联表填充；普通用户视图为空 */
+  user_email?: string
   display_model: string
   channel_id: number
   key_id: number
@@ -81,6 +84,10 @@ export interface RequestLog {
   latency_ms: number
   status: string
   error_code: string
+  /** 脱敏/截断后的完整错误详情（可能标注截断） */
+  error_detail?: string
+  /** 上游/网关错误对应的 HTTP 状态码 */
+  upstream_status?: number
   stream: number
   created_at: number
 }

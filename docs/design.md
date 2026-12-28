@@ -139,17 +139,21 @@ llmstack/
  | 字段                                             | 类型   | 说明                                           |
  | ---                                              | ---    | ---                                            |
  | id                                               | int    | PK                                             |
+ | user_id                                          | int    | 令牌归属用户 id（0 = 管理员/遗留）              |
  | display_model                                    | string | 对外模型名                                     |
  | channel_id / key_id                              | int    | 实际使用的渠道与 Key                           |
  | upstream_model                                   | string | 上游真实模型                                   |
  | prompt_tokens / completion_tokens / total_tokens | int    | 用量（转发的响应里解析，流式按 finish 后上报） |
  | latency_ms                                       | int    | 总耗时（含重试）                               |
  | status                                           | string | success / error                                |
- | error_code                                       | string | 失败原因（timeout / 429 / 5xx / network…）     |
+ | error_code                                       | string | 失败原因摘要（timeout / 429 / 5xx / auth_failed / stream_interrupted…） |
+ | error_detail                                     | string | 脱敏后的完整错误详情（上游非 2xx 响应体、路由/网络/流中断上下文；上限 64KB，超限保留前部并标注截断） |
+ | upstream_status                                  | int    | 上游/网关错误对应的 HTTP 状态码（无则 0）      |
  | stream                                           | bool   | 是否流式请求                                   |
  | created_at                                       | time   | 索引：`(created_at)`、`(display_model)`        |
 
 > 写入策略：请求日志**批量异步落盘**（内存缓冲 + 定时/定量 flush + WAL），避免高频写阻塞网关请求；建库时启用 `PRAGMA journal_mode=WAL`、`PRAGMA busy_timeout=5000` 缓解写锁竞争。
+> 错误详情：`error_detail` 在落库前统一脱敏（Authorization/Cookie/API key/token/password/URL userinfo → `[REDACTED]`），二进制响应体仅记录大小占位；超过 64KB 时保留 UTF-8 安全前缀并追加 `[truncated: ...]` 标记。迁移 `032_log_error_detail.sql` 为旧库补列，历史记录默认空/0。
 
 ### settings（全局配置 KV）
  | 字段  | 类型   | 说明                                                        |
@@ -197,7 +201,7 @@ llmstack/
  | CRUD    | `/api/admin/channels/:id/keys` | 渠道 Key 池（全局共享）                        |
  | CRUD    | `/api/admin/model-routes`      | 模型路由映射                                   |
  | CRUD    | `/api/admin/tokens`            | 全局网关令牌（创建/回显/轮换/启停/删除）       |
- | GET     | `/api/admin/logs` `/logs/count`| 请求日志（时间/模型/渠道/状态筛选 + 分页）     |
+ | GET     | `/api/admin/logs` `/logs/count`| 请求日志（时间/模型/渠道/状态筛选 + 分页）；管理员全局视图并可用 `user_id`/`email` 筛选，普通用户仅本人 |
  | GET     | `/api/admin/logs/usage/*`      | 聚合统计（按天/模型/渠道）                     |
  | GET/PUT | `/api/admin/settings`          | 全局设置（超时、熔断、拉取等）                 |
 
