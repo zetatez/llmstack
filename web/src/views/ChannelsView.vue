@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Plus, Refresh, Search } from '@element-plus/icons-vue'
+import { Plus, Refresh, Search, RefreshRight } from '@element-plus/icons-vue'
 import { channelsApi, syncApi } from '../api'
 import type { Channel, ChannelKeyItem, KeyEntry } from '../api'
 import { fmtDateTime } from '../utils/format'
@@ -257,6 +257,23 @@ async function syncNow() {
   } catch (e: any) { ElMessage.error(e?.response?.data?.error || 'Sync failed') } finally { syncing.value = false }
 }
 
+// 清空冷却/熔断：所有已登录用户均可调用，成功后刷新当前渠道与列表状态。
+const clearing = ref(false)
+async function clearCooldowns() {
+  if (clearing.value) return
+  clearing.value = true
+  try {
+    await channelsApi.resetPenalties()
+    ElMessage.success('Cooldowns cleared')
+    await Promise.all([load(), loadAll()])
+    if (selected.value) await loadKeys()
+  } catch (e: any) {
+    ElMessage.error(e?.response?.data?.error || 'Failed to clear cooldowns')
+  } finally {
+    clearing.value = false
+  }
+}
+
 // ---------- Key pool (master-detail, server-side pagination) ----------
 const keys = ref<ChannelKeyItem[]>([])
 const keyFilter = ref('')
@@ -503,6 +520,10 @@ onMounted(async () => {
         <p class="page-sub">Select a channel, then manage its upstream keys and health.</p>
       </div>
       <div class="head-actions">
+        <el-button :loading="clearing" :disabled="clearing" @click="clearCooldowns">
+          <el-icon :size="14"><RefreshRight /></el-icon>
+          <span>{{ clearing ? 'Clearing…' : 'Clear cooldowns' }}</span>
+        </el-button>
         <el-button :loading="syncing" :disabled="syncing" @click="syncNow">
           <el-icon :size="14"><Refresh /></el-icon>
           <span>{{ syncing ? 'Syncing…' : 'Sync routes' }}</span>
@@ -1210,11 +1231,26 @@ onMounted(async () => {
 .keys-toolbar {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   gap: 6px;
+  min-width: 0;
+  flex: 0 1 auto;
 }
 .keys-toolbar :deep(.el-button) {
   margin-left: 0;
+  flex-shrink: 0;
+}
+/* 桌面单行，窄屏再由 ≤900px 断点换行；控件可收缩避免溢出。 */
+.keys-toolbar :deep(.el-input) {
+  flex: 1 1 180px;
+  min-width: 120px;
+  max-width: 220px;
+  width: auto !important;
+}
+.keys-toolbar :deep(.el-select) {
+  flex: 0 1 108px;
+  min-width: 92px;
+  width: auto !important;
 }
 .table-wrap {
   flex: 1 1 auto;
@@ -1525,6 +1561,7 @@ onMounted(async () => {
   }
   .keys-toolbar {
     width: 100%;
+    flex-wrap: wrap;
   }
   .keys-toolbar :deep(.el-input),
   .keys-toolbar :deep(.el-select) {

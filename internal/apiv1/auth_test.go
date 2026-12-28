@@ -626,6 +626,19 @@ func TestNormalUserCanClearCooldowns(t *testing.T) {
 	}
 }
 
+// 未登录调用清空冷却必须 401；待审批账号仍被 authMiddleware 拦截。
+func TestClearCooldownsRequiresLogin(t *testing.T) {
+	a := newApp(t)
+	gin.SetMode(gin.TestMode)
+	engine := gin.New()
+	pen := router.NewPenalizer()
+	Register(engine.Group(basePath), a, nil, pen)
+
+	if w := doCookie(engine, http.MethodPost, basePath+"/penalties/reset", "{}", nil); w.Code != http.StatusUnauthorized {
+		t.Fatalf("anonymous clear cooldowns = %d, want 401; body=%s", w.Code, w.Body.String())
+	}
+}
+
 // 管理员可以代为查看/修改/删除任意用户的 Key，避免成员离开后 Key 无人可管。
 func TestAdminCanManageAnyUserKey(t *testing.T) {
 	a := newApp(t)

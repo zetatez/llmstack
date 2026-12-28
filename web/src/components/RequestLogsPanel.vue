@@ -162,7 +162,7 @@ function onSizeChange() {
   load()
 }
 
-// 与 ChannelsView 相同的清理动作：重置冷却由管理员接口提供，用户端无等价接口
+// 与 ChannelsView 相同的清理动作：重置冷却/熔断，所有已登录用户均可调用。
 async function clearCooldowns() {
   clearing.value = true
   try {
@@ -206,48 +206,52 @@ onMounted(async () => {
         </el-button>
       </div>
       <div v-else class="filters">
-        <el-input
-          v-model="displayModel"
-          placeholder="Model"
-          clearable
-          style="width: 160px"
-          @keyup.enter="search"
-        />
-        <el-select v-model="status" placeholder="Status" clearable style="width: 110px">
-          <el-option label="Success" value="success" />
-          <el-option label="Failed" value="error" />
-        </el-select>
-        <el-select v-model="channelFilter" placeholder="Channel" clearable filterable style="width: 140px">
-          <el-option v-for="c in channels" :key="c.id" :label="c.name" :value="c.id" />
-        </el-select>
-        <el-select
-          v-if="isAdmin"
-          v-model="userFilter"
-          placeholder="User"
-          clearable
-          filterable
-          style="width: 190px"
-        >
-          <el-option v-for="u in users" :key="u.id" :label="u.email" :value="u.id" />
-        </el-select>
-        <el-date-picker
-          v-model="range"
-          type="datetimerange"
-          start-placeholder="From"
-          end-placeholder="To"
-          range-separator="–"
-          style="width: 330px"
-        />
-        <el-button type="primary" @click="search">Search</el-button>
-        <el-button @click="resetFilters">Reset</el-button>
-        <el-button size="small" :loading="clearing" :disabled="clearing" @click="clearCooldowns">
-          {{ clearing ? 'Clearing…' : 'Clear cooldowns' }}
-        </el-button>
-        <el-select v-model="size" style="width: 120px" @change="onSizeChange">
-          <el-option label="50 / page" :value="50" />
-          <el-option label="100 / page" :value="100" />
-          <el-option label="200 / page" :value="200" />
-        </el-select>
+        <div class="filter-main">
+          <el-input
+            v-model="displayModel"
+            placeholder="Model"
+            clearable
+            class="f-model"
+            @keyup.enter="search"
+          />
+          <el-select v-model="status" placeholder="Status" clearable class="f-status">
+            <el-option label="Success" value="success" />
+            <el-option label="Failed" value="error" />
+          </el-select>
+          <el-select v-model="channelFilter" placeholder="Channel" clearable filterable class="f-channel">
+            <el-option v-for="c in channels" :key="c.id" :label="c.name" :value="c.id" />
+          </el-select>
+          <el-select
+            v-if="isAdmin"
+            v-model="userFilter"
+            placeholder="User"
+            clearable
+            filterable
+            class="f-user"
+          >
+            <el-option v-for="u in users" :key="u.id" :label="u.email" :value="u.id" />
+          </el-select>
+          <el-date-picker
+            v-model="range"
+            type="datetimerange"
+            start-placeholder="From"
+            end-placeholder="To"
+            range-separator="–"
+            class="f-range"
+          />
+        </div>
+        <div class="filter-actions">
+          <el-button type="primary" @click="search">Search</el-button>
+          <el-button @click="resetFilters">Reset</el-button>
+          <el-button size="small" :loading="clearing" :disabled="clearing" @click="clearCooldowns">
+            {{ clearing ? 'Clearing…' : 'Clear cooldowns' }}
+          </el-button>
+          <el-select v-model="size" class="f-size" @change="onSizeChange">
+            <el-option label="50 / page" :value="50" />
+            <el-option label="100 / page" :value="100" />
+            <el-option label="200 / page" :value="200" />
+          </el-select>
+        </div>
       </div>
     </template>
     <el-table
@@ -368,9 +372,42 @@ onMounted(async () => {
 }
 .filters {
   display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: nowrap;
+  gap: 6px;
+  min-width: 0;
+}
+.filter-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: 6px;
+}
+.filter-actions {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-left: auto;
+}
+.filter-actions :deep(.el-button) {
+  margin-left: 0;
+}
+/* 宽度按比例伸缩，桌面单行展示，窄屏自动收缩/换行而不溢出。 */
+.filter-main :deep(.f-model) { flex: 1 1 100px; min-width: 80px; max-width: 180px; }
+.filter-main :deep(.f-status) { flex: 0 1 100px; min-width: 86px; }
+.filter-main :deep(.f-channel) { flex: 0 1 120px; min-width: 96px; }
+.filter-main :deep(.f-user) { flex: 0 1 150px; min-width: 110px; }
+.filter-main :deep(.f-range) { flex: 1 1 220px; min-width: 200px; max-width: 320px; width: auto !important; }
+.filter-actions :deep(.f-size) { flex: 0 0 auto; width: 112px; }
+@media (max-width: 1240px) {
+  .filters { flex-wrap: wrap; align-items: center; }
+  .filter-actions { margin-left: 0; }
 }
 .pager {
   display: flex;

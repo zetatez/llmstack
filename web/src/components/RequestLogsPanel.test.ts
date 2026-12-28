@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import RequestLogsPanel from './RequestLogsPanel.vue'
+import panelSource from './RequestLogsPanel.vue?raw'
 import { useAuthStore } from '../stores/auth'
 
 const apiMocks = vi.hoisted(() => ({
@@ -115,6 +116,25 @@ describe('RequestLogsPanel', () => {
     expect(wrapper.text()).not.toContain('Unattributed')
     const listCall = apiMocks.logsApi.list.mock.calls[0][0]
     expect(listCall.user_id).toBeUndefined()
+  })
+
+  it('keeps desktop filters on one non-wrapping row and lets controls shrink', async () => {
+    const auth = useAuthStore()
+    auth.user = { id: 1, email: 'admin@example.com', role: 'admin' }
+    const wrapper = mount(RequestLogsPanel, { props: { fill: true } })
+    await flushPromises()
+
+    // 筛选区分成主控件区与操作区，桌面单行不换行，窄屏断点再换行。
+    expect(wrapper.find('.filters').exists()).toBe(true)
+    expect(wrapper.find('.filter-main').exists()).toBe(true)
+    expect(wrapper.find('.filter-actions').exists()).toBe(true)
+    const filterBlock = panelSource.slice(panelSource.indexOf('.filters {'), panelSource.indexOf('.pager {'))
+    expect(filterBlock).toMatch(/\.filters\s*\{[^}]*flex-wrap:\s*nowrap/)
+    expect(filterBlock).toMatch(/\.filter-main\s*\{[^}]*flex-wrap:\s*wrap/)
+    expect(filterBlock).toMatch(/@media \(max-width: 1240px\)/)
+    // 页大小选择器在操作区内，且不参与主控件区挤压。
+    expect(wrapper.find('.filter-actions .f-size').exists()).toBe(true)
+    wrapper.unmount()
   })
 
   it('shows concise error summary in the row and full error detail with copy in a dialog', async () => {
