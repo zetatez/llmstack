@@ -124,6 +124,12 @@ const keyProbeInterval = 5 * time.Second
 // 高频探测只会无谓打扰已欠费账户。
 const quotaProbeInterval = 10 * time.Second
 
+// maxProbeBackoff 后台恢复探测失败后的退避上限。
+const maxProbeBackoff = 5 * time.Minute
+
+// modelProbeInterval 模型级拒权到期后的重新探测间隔。
+const modelProbeInterval = 30 * time.Second
+
 // failThreshold / failWindow：冷却采用"连续失败才拉黑"的渐进策略。
 // 仅在 failWindow 滑动窗口内连续失败达到 failThreshold 次，才真正把渠道/模型拉进冷却，
 // 避免一两次偶发失败（瞬时抖动、个别限流、残留缓存/文案误判）就把正常渠道/模型误判拉黑。
@@ -177,17 +183,22 @@ type Router struct {
 // penaltyState 单个渠道的熔断信息。
 // fails 记录滑动窗口内连续失败次数；attempts 为实际冷却的退避阶梯推进记录。
 type penaltyState struct {
-	until    time.Time
-	fails    int
-	last     time.Time
-	attempts int
+	until     time.Time
+	fails     int
+	last      time.Time
+	attempts  int
+	probe     time.Duration
+	nextProbe time.Time
 }
 
 // modelState 单个模型在单渠道上的拒权熔断信息。
 type modelState struct {
-	until time.Time
-	fails int
-	last  time.Time
+	until     time.Time
+	fails     int
+	last      time.Time
+	nextProbe time.Time
+	probe     time.Duration
+	probeFail int
 }
 
 // keyState 单个 Key 的冷却与恢复探测信息。
@@ -196,6 +207,14 @@ type keyState struct {
 	nextProbe time.Time     // 下一次允许后台恢复探测的时间
 	probe     time.Duration // 该 Key 的探测间隔（按错误类型不同）
 	quota     bool          // 是否为额度/余额用尽类冷却
+	probeFail int           // 连续探测失败次数（用于指数退避）
+}
+
+// modelRef 是模型级拒权探测队列中的一项（渠道维度或 Key 维度）。
+type modelRef struct {
+	Key   bool
+	ID    int64
+	Model string
 }
 
 // Penalizer 内存态熔断器（并发安全）。单个，供 Router 与 puller 探活共用。
@@ -295,9 +314,14 @@ func failModelLocked(m map[int64]map[string]*modelState, id int64, model string,
 	st.last = now
 	if st.fails < threshold {
 		st.until = time.Time{}
+		st.nextProbe = time.Time{}
 		return
 	}
 	st.until = now.Add(d)
+	st.nextProbe = now.Add(d)
+	if st.probe <= 0 {
+		st.probe = modelProbeInterval
+	}
 }
 
 func denyModelLocked(m map[int64]map[string]*modelState, id int64, model string, d time.Duration) {
@@ -311,7 +335,12 @@ func denyModelLocked(m map[int64]map[string]*modelState, id int64, model string,
 		st = &modelState{}
 		byModel[model] = st
 	}
-	st.until = time.Now().Add(d)
+	now := time.Now()
+	st.until = now.Add(d)
+	st.nextProbe = now.Add(d)
+	if st.probe <= 0 {
+		st.probe = modelProbeInterval
+	}
 }
 
 func clearModelLocked(m map[int64]map[string]*modelState, id int64, model string) {
@@ -411,6 +440,7 @@ func (p *Penalizer) PenaliseChan(id int64, forced time.Duration) time.Duration {
 	s.fails++
 	s.last = time.Now()
 	s.until = time.Now().Add(d)
+	s.nextProbe = s.until
 	p.ch[id] = s
 	return d
 }
@@ -430,6 +460,7 @@ func (p *Penalizer) FailChan(id int64, forced time.Duration) time.Duration {
 	s.last = now
 	if s.fails < p.failThreshold {
 		s.until = time.Time{}
+		s.nextProbe = time.Time{}
 		p.ch[id] = s
 		return 0
 	}
@@ -443,9 +474,63 @@ func (p *Penalizer) FailChan(id int64, forced time.Duration) time.Duration {
 		s.attempts++
 	}
 	s.until = now.Add(d)
+	s.nextProbe = s.until
 	s.fails = 0 // 拉黑后清空计数，下一段冷却按阶梯继续推进
 	p.ch[id] = s
 	return d
+}
+
+// DueChannelIDs 返回冷却已到期、需要后台探测的渠道。
+func (p *Penalizer) DueChannelIDs() []int64 {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	now := time.Now()
+	var out []int64
+	for id, st := range p.ch {
+		if !st.nextProbe.IsZero() && !now.Before(st.nextProbe) {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
+// MarkChannelProbed 记录一次渠道探测结果；失败时按指数退避重排下次探测。
+func (p *Penalizer) MarkChannelProbed(id int64, ok bool) {
+	p.markChannelProbed(id, ok, 0)
+}
+
+// MarkChannelProbedWithBackoff 与 MarkChannelProbed 相同，但失败时使用调用方给定的退避时长。
+func (p *Penalizer) MarkChannelProbedWithBackoff(id int64, ok bool, backoff time.Duration) {
+	p.markChannelProbed(id, ok, backoff)
+}
+
+func (p *Penalizer) markChannelProbed(id int64, ok bool, backoff time.Duration) {
+	if id <= 0 {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	st, exists := p.ch[id]
+	if !exists {
+		return
+	}
+	if ok {
+		delete(p.ch, id)
+		return
+	}
+	st.attempts++
+	if backoff <= 0 {
+		backoff = probeBackoff(st.attempts)
+		if st.probe > 0 && backoff < st.probe {
+			backoff = st.probe
+		}
+		backoff = jitterDuration(backoff)
+	}
+	now := time.Now()
+	st.until = now.Add(backoff)
+	st.nextProbe = st.until
+	st.last = now
+	p.ch[id] = st
 }
 
 // ClearChan 成功响应后清除渠道冷却并重置退避。
@@ -471,7 +556,7 @@ func (p *Penalizer) KeyProbeDue(id int64) bool {
 	defer p.mu.RUnlock()
 	st, ok := p.key[id]
 	now := time.Now()
-	return ok && now.Before(st.until) && !now.Before(st.nextProbe)
+	return ok && !now.Before(st.nextProbe)
 }
 
 // DueKeyIDs 返回当前需要做恢复探测的 Key（仍在冷却中且已到探测时间）。
@@ -483,7 +568,7 @@ func (p *Penalizer) ChannelStates(model string) (cooldown, denied map[int64]stru
 	now := time.Now()
 	cooldown = make(map[int64]struct{}, len(p.ch))
 	for id, st := range p.ch {
-		if now.Before(st.until) {
+		if now.Before(st.until) && !chanProbeDue(st, now) {
 			cooldown[id] = struct{}{}
 		}
 	}
@@ -503,6 +588,7 @@ func (p *Penalizer) KeyStates(model string) (penalized, denied map[int64]struct{
 	now := time.Now()
 	penalized = make(map[int64]struct{}, len(p.key))
 	for id, st := range p.key {
+		// 冷却未到期前仍视为不可用；到期后由请求半开试探或后台探测恢复。
 		if now.Before(st.until) {
 			penalized[id] = struct{}{}
 		}
@@ -522,11 +608,93 @@ func (p *Penalizer) DueKeyIDs() []int64 {
 	now := time.Now()
 	out := make([]int64, 0, len(p.key))
 	for id, st := range p.key {
-		if now.Before(st.until) && !now.Before(st.nextProbe) {
+		if !now.Before(st.nextProbe) {
 			out = append(out, id)
 		}
 	}
 	return out
+}
+
+// ModelRef 是模型级拒权探测队列中的一项（供 puller 探测使用）。
+type ModelRef = modelRef
+
+// DueModelRefs 返回已到重新探测时间的模型级拒权项（渠道+模型 / Key+模型）。
+func (p *Penalizer) DueModelRefs() []modelRef {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	now := time.Now()
+	var out []modelRef
+	for chID, byModel := range p.mdl {
+		for model, st := range byModel {
+			if st != nil && !now.Before(st.nextProbe) && !now.Before(st.until) {
+				out = append(out, modelRef{ID: chID, Model: model})
+			}
+		}
+	}
+	for keyID, byModel := range p.mdlKey {
+		for model, st := range byModel {
+			if st != nil && !now.Before(st.nextProbe) && !now.Before(st.until) {
+				out = append(out, modelRef{Key: true, ID: keyID, Model: model})
+			}
+		}
+	}
+	return out
+}
+
+// MarkModelProbed 记录一次模型拒权探测结果；失败时按指数退避重排下次探测。
+func (p *Penalizer) MarkModelProbed(ref modelRef, ok bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	m := p.mdl
+	if ref.Key {
+		m = p.mdlKey
+	}
+	byModel := m[ref.ID]
+	st := byModel[ref.Model]
+	if st == nil {
+		return
+	}
+	if ok {
+		clearModelLocked(m, ref.ID, ref.Model)
+		return
+	}
+	st.probeFail++
+	backoff := probeBackoff(st.probeFail)
+	if st.probe > 0 && backoff < st.probe {
+		backoff = st.probe
+	}
+	next := time.Now().Add(jitterDuration(backoff))
+	st.nextProbe = next
+	st.until = next
+}
+
+func probeBackoff(n int) time.Duration {
+	if n < 1 {
+		n = 1
+	}
+	d := keyProbeInterval
+	for i := 1; i < n && d < maxProbeBackoff; i++ {
+		d *= 2
+	}
+	if d > maxProbeBackoff {
+		d = maxProbeBackoff
+	}
+	return d
+}
+
+func chanProbeDue(st penaltyState, now time.Time) bool {
+	if !st.nextProbe.IsZero() {
+		return !now.Before(st.nextProbe)
+	}
+	return !st.until.IsZero() && !now.Before(st.until)
+}
+
+func keyProbeDue(st keyState, now time.Time) bool {
+	return !now.Before(st.nextProbe)
+}
+
+func modelProbeDue(st *modelState, now time.Time) bool {
+	return st != nil && !st.nextProbe.IsZero() && !now.Before(st.nextProbe) && !now.Before(st.until)
 }
 
 // MarkKeyProbed 记录一次恢复探测，推迟下一次探测时间。
@@ -537,13 +705,23 @@ func (p *Penalizer) MarkKeyProbed(id int64, interval time.Duration) {
 	}
 	p.mu.Lock()
 	if st, ok := p.key[id]; ok {
+		st.probeFail++
 		if interval <= 0 {
 			interval = st.probe
 		}
 		if interval <= 0 {
 			interval = keyProbeInterval
 		}
-		st.nextProbe = time.Now().Add(jitterDuration(interval))
+		backoff := probeBackoff(st.probeFail)
+		if backoff < interval {
+			backoff = interval
+		}
+		now := time.Now()
+		next := now.Add(jitterDuration(backoff))
+		st.nextProbe = next
+		if st.until.Before(next) {
+			st.until = next
+		}
 		p.key[id] = st
 	}
 	p.mu.Unlock()
@@ -618,10 +796,14 @@ func (p *Penalizer) penalizeKeyWithProbe(id int64, d, probe time.Duration, quota
 		probeAt = until // 探测不晚于冷却结束
 	}
 	p.mu.Lock()
+	prevFail := 0
 	if st, ok := p.key[id]; ok && st.quota {
 		quota = true
 	}
-	p.key[id] = keyState{until: until, nextProbe: probeAt, probe: probe, quota: quota}
+	if st, ok := p.key[id]; ok {
+		prevFail = st.probeFail
+	}
+	p.key[id] = keyState{until: until, nextProbe: probeAt, probe: probe, quota: quota, probeFail: prevFail}
 	p.mu.Unlock()
 }
 

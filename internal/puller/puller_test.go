@@ -251,6 +251,59 @@ func TestCleanupOnceDisabledWhenDaysZero(t *testing.T) {
 	}
 }
 
+// 日志清理：删除超过保留期的日志，同时仅清空较老日志的 error_detail，保留日志行和关键字段。
+func TestCleanupOncePrunesOldErrorDetailsKeepingRows(t *testing.T) {
+	p, a, db := newPuller(t)
+	_ = a.SetSetting("log_retain_days", "30")
+	now := models.Now()
+	if err := store.InsertLogs(db, []*models.RequestLog{
+		{DisplayModel: "deleted", Status: "error", ErrorCode: "old", ErrorDetail: "old-detail", UpstreamStatus: 500, CreatedAt: now - 40*86400},
+		{DisplayModel: "pruned", Status: "error", ErrorCode: "pruned-code", ErrorDetail: "pruned-detail", UpstreamStatus: 502, CreatedAt: now - 10*86400},
+		{DisplayModel: "kept", Status: "error", ErrorCode: "kept-code", ErrorDetail: "kept-detail", UpstreamStatus: 503, CreatedAt: now - 1*86400},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	p.cleanupOnce()
+	var count int
+	if err := db.QueryRow(`SELECT COUNT(1) FROM request_logs`).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 2 {
+		t.Fatalf("retention delete should leave 2 rows, got %d", count)
+	}
+	rows, err := store.QueryLogs(db, store.LogFilter{Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	byModel := map[string]*models.RequestLog{}
+	for _, l := range rows {
+		byModel[l.DisplayModel] = l
+	}
+	pruned := byModel["pruned"]
+	if pruned == nil || pruned.ErrorDetail != "" || pruned.ErrorCode != "pruned-code" || pruned.UpstreamStatus != 502 {
+		t.Fatalf("old row should keep metadata and clear detail: %+v", pruned)
+	}
+	kept := byModel["kept"]
+	if kept == nil || kept.ErrorDetail != "kept-detail" || kept.ErrorCode != "kept-code" {
+		t.Fatalf("recent row should keep detail: %+v", kept)
+	}
+}
+
+// log_error_detail_retain_days=0 时禁用详情裁剪（但仍可删除超期日志）。
+func TestCleanupOnceDetailPruneDisabled(t *testing.T) {
+	p, a, db := newPuller(t)
+	_ = a.SetSetting("log_retain_days", "30")
+	_ = a.SetSetting("log_error_detail_retain_days", "0")
+	_ = store.InsertLogs(db, []*models.RequestLog{
+		{DisplayModel: "pruned", Status: "error", ErrorDetail: "keep-me", CreatedAt: models.Now() - 10*86400},
+	})
+	p.cleanupOnce()
+	rows, err := store.QueryLogs(db, store.LogFilter{Limit: 10})
+	if err != nil || len(rows) != 1 || rows[0].ErrorDetail != "keep-me" {
+		t.Fatalf("disabled detail prune must keep error_detail: %+v err=%v", rows, err)
+	}
+}
+
 func TestRunStop(t *testing.T) {
 	p, a, _ := newPuller(t)
 	_ = a.SetSetting("pull_interval_min", "60")
@@ -304,4 +357,237 @@ func TestProbeKeysOnceRecovers(t *testing.T) {
 	if p.pen.KeyPenalized(id) {
 		t.Fatal("successful background probe should clear the key cooldown")
 	}
+}
+
+// Key 冷却探测成功时同时清除持久化 quota_exhausted 标记。
+func TestProbeKeysOnceClearsPersistedQuotaFlag(t *testing.T) {
+	var chID, keyID int64
+	p, a, _ := newPuller(t, func(a *app.App) {
+		chID = addEnabledChannel(a, "quota-key")
+		store.CreateModelRoute(a.DB, &models.ModelRoute{DisplayName: "m", ChannelID: chID, UpstreamModel: "m", Priority: 0, Weight: 1, Enabled: 1})
+	})
+	keys, _ := store.ListChannelKeys(a.DB, chID)
+	keyID = keys[0].ID
+	p.pen.PenalizeKeyQuota(keyID, time.Minute, time.Millisecond)
+	if err := store.SetChannelKeyQuotaExhausted(a.DB, keyID, true); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(5 * time.Millisecond)
+	p.probeKeysOnce()
+	if p.pen.KeyPenalized(keyID) {
+		t.Fatal("successful key probe should clear memory cooldown")
+	}
+	k, _ := store.GetChannelKey(a.DB, keyID)
+	if k == nil || k.QuotaExhausted != 0 {
+		t.Fatalf("persisted quota flag should be cleared by key probe: %+v", k)
+	}
+}
+
+// 持久化额度标记在进程重启（内存冷却为空）后仍会被后台探测清除。
+func TestProbePersistedQuotaOnceRecovers(t *testing.T) {
+	var chID, keyID int64
+	p, a, _ := newPuller(t, func(a *app.App) {
+		chID = addEnabledChannel(a, "quota-persist")
+		store.CreateModelRoute(a.DB, &models.ModelRoute{DisplayName: "m", ChannelID: chID, UpstreamModel: "m", Priority: 0, Weight: 1, Enabled: 1})
+	})
+	keys, _ := store.ListChannelKeys(a.DB, chID)
+	keyID = keys[0].ID
+	if err := store.SetChannelKeyQuotaExhausted(a.DB, keyID, true); err != nil {
+		t.Fatal(err)
+	}
+	// 模拟重启：内存 Penalizer 没有任何该 Key 的冷却状态。
+	if p.pen.KeyPenalized(keyID) {
+		t.Fatal("precondition: key must not be in memory")
+	}
+	p.probePersistedQuotaOnce()
+	k, _ := store.GetChannelKey(a.DB, keyID)
+	if k == nil || k.QuotaExhausted != 0 {
+		t.Fatalf("persisted quota flag should be cleared after successful probe: %+v", k)
+	}
+}
+
+// 渠道探活失败时按指数退避重排，且不会永久放弃（仍可在到期后再次探测）。
+func TestProbeOnceFailureBackoffAndRetry(t *testing.T) {
+	adapter.Register(&fakeAdapter{name: "testpull-fail", mk: nil, err: context.DeadlineExceeded})
+	var chID int64
+	p, a, _ := newPuller(t, func(a *app.App) {
+		id, _ := store.CreateChannel(a.DB, &models.Channel{Name: "fail", BaseURL: "http://x", Adapter: "testpull-fail", Weight: 1, TimeoutMS: 1000, Enabled: 1, HealthState: "healthy"})
+		chID = id
+		enc, _ := a.Secret.Encrypt("key")
+		store.AddChannelKeys(a.DB, id, []store.KeyInput{{Name: "k", Encrypted: enc}})
+		store.CreateModelRoute(a.DB, &models.ModelRoute{DisplayName: "m", ChannelID: id, UpstreamModel: "m", Priority: 0, Weight: 1, Enabled: 1})
+	})
+	_ = store.SetChannelCooldown(a.DB, chID, models.Now()-1)
+	p.probeOnce()
+	ch, _ := store.GetChannel(a.DB, chID)
+	if ch.HealthState != "cooldown" || ch.CooldownUntil <= models.Now() {
+		t.Fatalf("failed probe should keep channel in cooldown with future retry: %+v", ch)
+	}
+	// 到期后可再次探测（不永久放弃）。
+	_ = store.SetChannelCooldown(a.DB, chID, models.Now()-1)
+	p.probeOnce()
+	ch2, _ := store.GetChannel(a.DB, chID)
+	if ch2.CooldownUntil <= ch.CooldownUntil {
+		t.Fatalf("retry backoff should advance: first=%d second=%d", ch.CooldownUntil, ch2.CooldownUntil)
+	}
+}
+
+// 重启后持久化冷却：已到期的渠道会被探测恢复，未到期的保持冷却不被提前探测。
+func TestProbeOnceRecoversPersistedCooldownAfterRestart(t *testing.T) {
+	var dueID, futureID int64
+	p, a, _ := newPuller(t, func(a *app.App) {
+		dueID = addEnabledChannel(a, "due")
+		futureID = addEnabledChannel(a, "future")
+		store.CreateModelRoute(a.DB, &models.ModelRoute{DisplayName: "m", ChannelID: dueID, UpstreamModel: "m", Priority: 0, Weight: 1, Enabled: 1})
+		store.CreateModelRoute(a.DB, &models.ModelRoute{DisplayName: "m", ChannelID: futureID, UpstreamModel: "m", Priority: 0, Weight: 1, Enabled: 1})
+	})
+	_ = store.SetChannelCooldown(a.DB, dueID, models.Now()-1)
+	_ = store.SetChannelCooldown(a.DB, futureID, models.Now()+3600)
+	// 模拟进程重启后内存 Penalizer 为空，只依赖持久化冷却状态恢复。
+	p.probeOnce()
+	due, _ := store.GetChannel(a.DB, dueID)
+	if due == nil || due.HealthState != "healthy" || due.CooldownUntil != 0 {
+		t.Fatalf("expired persisted cooldown should recover after restart: %+v", due)
+	}
+	future, _ := store.GetChannel(a.DB, futureID)
+	if future == nil || future.HealthState != "cooldown" || future.CooldownUntil == 0 {
+		t.Fatalf("future persisted cooldown must stay until expiry: %+v", future)
+	}
+}
+
+// 仅存在于内存中的渠道冷却到期后，由 probeInMemoryChannels 探测并恢复内存与 DB。
+func TestProbeInMemoryChannelsRecovers(t *testing.T) {
+	adapter.Register(&fakeAdapter{name: "testpull-mem-ok", mk: func() *adapter.Response {
+		return &adapter.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"ok":true}`)), Headers: map[string]string{}}
+	}})
+	t.Cleanup(func() { delete(adapter.Registry, "testpull-mem-ok") })
+	var chID int64
+	p, a, _ := newPuller(t, func(a *app.App) {
+		var err error
+		chID, err = store.CreateChannel(a.DB, &models.Channel{Name: "mem-ok", BaseURL: "http://x", Adapter: "testpull-mem-ok", Weight: 1, TimeoutMS: 1000, Enabled: 1, HealthState: "healthy"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		enc, _ := a.Secret.Encrypt("key")
+		_ = store.AddChannelKeys(a.DB, chID, []store.KeyInput{{Name: "k", Encrypted: enc}})
+		_, _ = store.CreateModelRoute(a.DB, &models.ModelRoute{DisplayName: "m", ChannelID: chID, UpstreamModel: "m", Priority: 0, Weight: 1, Enabled: 1})
+	})
+	p.pen.PenaliseChan(chID, time.Millisecond)
+	time.Sleep(5 * time.Millisecond)
+	if !hasChannelID(p.pen.DueChannelIDs(), chID) {
+		t.Fatal("precondition: expired memory channel cooldown should be due")
+	}
+	p.probeInMemoryChannels()
+	if p.pen.ChPenalized(chID) {
+		t.Fatal("successful memory-channel probe should clear in-memory cooldown")
+	}
+	ch, _ := store.GetChannel(a.DB, chID)
+	if ch == nil || ch.HealthState != "healthy" || ch.CooldownUntil != 0 {
+		t.Fatalf("successful memory-channel probe should persist healthy state: %+v", ch)
+	}
+}
+
+// 仅内存渠道探活失败时保持内存与 DB 冷却，并受 circuit_probe_backoff_s/max 约束。
+func TestProbeInMemoryChannelsFailureBackoffSettings(t *testing.T) {
+	adapter.Register(&fakeAdapter{name: "testpull-mem-fail", mk: nil, err: context.DeadlineExceeded})
+	t.Cleanup(func() { delete(adapter.Registry, "testpull-mem-fail") })
+	var chID int64
+	p, a, _ := newPuller(t, func(a *app.App) {
+		var err error
+		chID, err = store.CreateChannel(a.DB, &models.Channel{Name: "mem-fail", BaseURL: "http://x", Adapter: "testpull-mem-fail", Weight: 1, TimeoutMS: 1000, Enabled: 1, HealthState: "healthy"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		enc, _ := a.Secret.Encrypt("key")
+		_ = store.AddChannelKeys(a.DB, chID, []store.KeyInput{{Name: "k", Encrypted: enc}})
+		_, _ = store.CreateModelRoute(a.DB, &models.ModelRoute{DisplayName: "m", ChannelID: chID, UpstreamModel: "m", Priority: 0, Weight: 1, Enabled: 1})
+	})
+	_ = a.SetSetting("circuit_probe_backoff_s", "2")
+	_ = a.SetSetting("circuit_probe_max_backoff_s", "4")
+	base, max := channelProbeSettings(a)
+	if base != 2*time.Second || max != 4*time.Second {
+		t.Fatalf("channelProbeSettings = %v/%v, want 2s/4s", base, max)
+	}
+	if got := p.channelProbeBackoff(chID, base, max); got != 2*time.Second {
+		t.Fatalf("first backoff = %v, want 2s", got)
+	}
+	if got := p.channelProbeBackoff(chID, base, max); got != 4*time.Second {
+		t.Fatalf("second backoff = %v, want 4s", got)
+	}
+	if got := p.channelProbeBackoff(chID, base, max); got != 4*time.Second {
+		t.Fatalf("capped backoff = %v, want 4s", got)
+	}
+	p.channelProbeOK(chID)
+	p.pen.PenaliseChan(chID, time.Millisecond)
+	time.Sleep(5 * time.Millisecond)
+	before := models.Now()
+	p.probeInMemoryChannels()
+	if !p.pen.ChPenalized(chID) {
+		t.Fatal("failed memory-channel probe should keep channel penalized")
+	}
+	ch, _ := store.GetChannel(a.DB, chID)
+	if ch == nil || ch.HealthState != "cooldown" {
+		t.Fatalf("failed memory-channel probe should persist cooldown: %+v", ch)
+	}
+	if ch.CooldownUntil < before+2 || ch.CooldownUntil > before+3 {
+		t.Fatalf("cooldown_until = %d, want within ~%d", ch.CooldownUntil, before+2)
+	}
+}
+
+func hasChannelID(ids []int64, id int64) bool {
+	for _, v := range ids {
+		if v == id {
+			return true
+		}
+	}
+	return false
+}
+
+// 模型级拒权到期后后台探测成功会清除拒权，重新参与选路。
+func TestProbeModelsOnceRecoversDeniedModel(t *testing.T) {
+	var chID int64
+	p, _, _ := newPuller(t, func(a *app.App) {
+		chID = addEnabledChannel(a, "model-probe")
+		store.CreateModelRoute(a.DB, &models.ModelRoute{DisplayName: "m", ChannelID: chID, UpstreamModel: "m", Priority: 0, Weight: 1, Enabled: 1})
+	})
+	p.pen.DenyModel(chID, "m", 5*time.Millisecond)
+	time.Sleep(15 * time.Millisecond)
+	if !hasDueModelRef(p.pen.DueModelRefs(), chID, "m", false) {
+		t.Fatal("precondition: expired channel model denial should be due for probe")
+	}
+	p.probeModelsOnce()
+	if hasDueModelRef(p.pen.DueModelRefs(), chID, "m", false) || p.pen.ModelDenied(chID, "m") {
+		t.Fatal("successful model probe should clear denial")
+	}
+}
+
+// Key 维度模型拒权到期后探测成功会清除拒权。
+func TestProbeModelsOnceRecoversDeniedKeyModel(t *testing.T) {
+	var chID, keyID int64
+	p, a, _ := newPuller(t, func(a *app.App) {
+		chID = addEnabledChannel(a, "key-model-probe")
+		store.CreateModelRoute(a.DB, &models.ModelRoute{DisplayName: "m", ChannelID: chID, UpstreamModel: "m", Priority: 0, Weight: 1, Enabled: 1})
+	})
+	keys, _ := store.ListChannelKeys(a.DB, chID)
+	keyID = keys[0].ID
+	for i := 0; i < 6; i++ {
+		p.pen.FailModelKey(keyID, "m", 5*time.Millisecond)
+	}
+	time.Sleep(15 * time.Millisecond)
+	if !hasDueModelRef(p.pen.DueModelRefs(), keyID, "m", true) {
+		t.Fatal("precondition: expired key model denial should be due for probe")
+	}
+	p.probeModelsOnce()
+	if hasDueModelRef(p.pen.DueModelRefs(), keyID, "m", true) || p.pen.ModelDeniedKey(keyID, "m") {
+		t.Fatal("successful key model probe should clear denial")
+	}
+}
+
+func hasDueModelRef(refs []router.ModelRef, id int64, model string, key bool) bool {
+	for _, r := range refs {
+		if r.ID == id && r.Model == model && r.Key == key {
+			return true
+		}
+	}
+	return false
 }

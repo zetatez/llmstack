@@ -52,6 +52,7 @@ func userViewFor(a *app.App, u *models.User) userView {
 
 // RegisterAuth 挂载邮箱注册/登录 API（/api/auth）。
 func RegisterAuth(g *gin.RouterGroup, a *app.App) {
+	ensureAuthRateSweeper()
 	g.Use(csrfOriginCheck())
 	g.POST("/send-code", sendRegisterCodeHandler(a))
 	g.POST("/register", registerHandler(a))
@@ -215,6 +216,23 @@ func sendRegisterCodeHandler(a *app.App) gin.HandlerFunc {
 			c.JSON(http.StatusForbidden, gin.H{"error": "email domain is not allowed for registration"})
 			return
 		}
+		// 认证接口限流（按 IP 与邮箱双维度）；状态桶按规范化邮箱计数，不泄露账号是否存在。
+		rl := getAuthRateLimiter()
+		ipKey := authLimitKey("send-code", "ip", remoteKey(c))
+		emailKey := authLimitKey("send-code", "email", email)
+		dayKey := authLimitKey("send-code", "day", email)
+		if ok, retry := rl.Add(ipKey, authLimit(a, settingAuthSendCodeIP, defaultAuthSendCodeIP), authRateSendCodeWindow); !ok {
+			writeRateLimited(c, retry)
+			return
+		}
+		if ok, retry := rl.Add(emailKey, authLimit(a, settingAuthSendCodeEmail, defaultAuthSendCodeEm), authRateSendCodeWindow); !ok {
+			writeRateLimited(c, retry)
+			return
+		}
+		if ok, retry := rl.Add(dayKey, authLimit(a, settingAuthSendCodeEmailDay, defaultAuthSendCodeDay), authRateSendCodeDay); !ok {
+			writeRateLimited(c, retry)
+			return
+		}
 		if u, err := store.GetUserByEmail(a.DB, email); err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "internal error"})
 			return
@@ -222,12 +240,9 @@ func sendRegisterCodeHandler(a *app.App) gin.HandlerFunc {
 			c.JSON(http.StatusConflict, gin.H{"error": "email already registered"})
 			return
 		}
-		if !opLimit.allow("sendcode|"+remoteKey(c), 10, 15*time.Minute) {
-			c.JSON(http.StatusTooManyRequests, gin.H{"error": "too many verification code requests, please retry later"})
-			return
-		}
 		if last, err := store.LatestEmailCodeCreatedAt(a.DB, email); err == nil && last > 0 &&
 			models.Now()-last < int64(registerCodeResend/time.Second) {
+			c.Header("Retry-After", fmt.Sprintf("%d", int(registerCodeResend.Seconds())))
 			c.JSON(http.StatusTooManyRequests, gin.H{"error": "please wait before requesting another code"})
 			return
 		}
@@ -276,6 +291,15 @@ func consumeRegisterCode(a *app.App, email, code string) (bool, error) {
 
 func registerHandler(a *app.App) gin.HandlerFunc {
 	return func(c *gin.Context) {
+		// 注册接口按 IP 限流，防止批量刷号/验证码撞库。
+		if ok, retry := getAuthRateLimiter().Add(
+			authLimitKey("register", "ip", remoteKey(c)),
+			authLimit(a, settingAuthRegisterIP, defaultAuthRegisterIP),
+			authRateRegisterWindow,
+		); !ok {
+			writeRateLimited(c, retry)
+			return
+		}
 		var b struct {
 			Name       string `json:"name"`
 			Email      string `json:"email"`
@@ -369,14 +393,25 @@ func registerHandler(a *app.App) gin.HandlerFunc {
 
 func userLoginHandler(a *app.App) gin.HandlerFunc {
 	return func(c *gin.Context) {
+		// IP 维度限制总尝试次数（覆盖成功/失败，防止脚本遍历口令）。
+		if ok, retry := getAuthRateLimiter().Add(
+			authLimitKey("login", "ip", remoteKey(c)),
+			authLimit(a, settingAuthLoginIPPerMin, defaultAuthLoginIP),
+			authRateLoginWindow,
+		); !ok {
+			writeRateLimited(c, retry)
+			return
+		}
 		var b credentials
 		if !decode(c, &b) {
 			return
 		}
 		email := auth.NormalizeEmail(b.Email)
-		key := "user|" + remoteKey(c)
-		if !authLimiter.allow(key) {
-			tooManyLogins(c)
+		// 邮箱维度限制失败次数（成功登录后清除）；只按规范化邮箱计数，不暴露是否存在。
+		emailFailKey := authLimitKey("login", "email", email)
+		emailMax := authLimit(a, settingAuthLoginEmailPerMin, defaultAuthLoginEmail)
+		if ok, retry := getAuthRateLimiter().Allow(emailFailKey, emailMax, authRateLoginWindow); !ok {
+			writeRateLimited(c, retry)
 			return
 		}
 		u, err := store.GetUserByEmail(a.DB, email)
@@ -387,16 +422,16 @@ func userLoginHandler(a *app.App) gin.HandlerFunc {
 		if u == nil {
 			// 统一耗时与错误信息，不暴露邮箱是否存在。
 			auth.CheckPassword(dummyPasswordHash, b.Password)
-			authLimiter.fail(key)
+			getAuthRateLimiter().Add(emailFailKey, emailMax, authRateLoginWindow)
 			c.JSON(http.StatusUnauthorized, gin.H{"error": "invalid email or password"})
 			return
 		}
 		if u.Status == models.UserStatusDisabled || !auth.CheckPassword(u.PasswordHash, b.Password) {
-			authLimiter.fail(key)
+			getAuthRateLimiter().Add(emailFailKey, emailMax, authRateLoginWindow)
 			c.JSON(http.StatusUnauthorized, gin.H{"error": "invalid email or password"})
 			return
 		}
-		authLimiter.reset(key)
+		getAuthRateLimiter().Reset(emailFailKey)
 		token, err := app.GenSecret(32)
 		if err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "internal error"})

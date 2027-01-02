@@ -180,6 +180,29 @@ func ProbeRouteModel(db *sql.DB, channelID int64) (string, error) {
 	return m, err
 }
 
+// ProbeUpstreamModel 返回渠道上指定对外模型对应的上游模型名（探活用；无则空串）。
+func ProbeUpstreamModel(db *sql.DB, channelID int64, displayModel string) (string, error) {
+	var m string
+	err := db.QueryRow(
+		`SELECT upstream_model FROM model_routes WHERE channel_id=? AND display_name=? AND enabled=1 ORDER BY priority ASC, id ASC LIMIT 1`,
+		channelID, displayModel).Scan(&m)
+	if err == sql.ErrNoRows {
+		return "", nil
+	}
+	return m, err
+}
+
+// ProbeRoutePair 返回渠道首个启用路由的对外模型名与上游模型名（探活用；无则空串）。
+func ProbeRoutePair(db *sql.DB, channelID int64) (displayModel, upstreamModel string, err error) {
+	err = db.QueryRow(
+		`SELECT display_name, upstream_model FROM model_routes WHERE channel_id=? AND enabled=1 ORDER BY priority ASC, id ASC LIMIT 1`,
+		channelID).Scan(&displayModel, &upstreamModel)
+	if err == sql.ErrNoRows {
+		return "", "", nil
+	}
+	return displayModel, upstreamModel, err
+}
+
 // RouteExists 判断「渠道 + 显示名 + 上游模型」的完整路由是否已存在（自动同步去重用）。
 func RouteExists(db *sql.DB, channelID int64, displayName, upstreamModel string) (bool, error) {
 	var n int64

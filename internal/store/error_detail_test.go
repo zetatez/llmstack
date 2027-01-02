@@ -49,6 +49,58 @@ func TestSanitizeErrorDetailTruncatesAtLimit(t *testing.T) {
 	}
 }
 
+// 可配置上限缩小时，脱敏与 UTF-8 安全截断仍同时生效。
+func TestSanitizeErrorDetailWithConfiguredLimit(t *testing.T) {
+	db := setupDB(t)
+	if _, err := db.Exec(`INSERT INTO settings (key, value) VALUES (?, ?)`, SettingErrorDetailMaxBytes, "512"); err != nil {
+		t.Fatal(err)
+	}
+	if got := ConfiguredErrorDetailMaxBytes(db); got != 512 {
+		t.Fatalf("ConfiguredErrorDetailMaxBytes = %d, want 512", got)
+	}
+	in := "Authorization: Bearer sk-secret1234567890\n" + strings.Repeat("错误详情🙂", 2000)
+	if err := InsertLogs(db, []*models.RequestLog{{
+		DisplayModel: "m", Status: "error", ErrorDetail: in, CreatedAt: models.Now(),
+	}}); err != nil {
+		t.Fatalf("insert: %v", err)
+	}
+	got, err := QueryLogs(db, LogFilter{Limit: 10})
+	if err != nil || len(got) != 1 {
+		t.Fatalf("query: %+v err=%v", got, err)
+	}
+	out := got[0].ErrorDetail
+	if len(out) > 512 {
+		t.Fatalf("len=%d > configured limit 512", len(out))
+	}
+	if strings.Contains(out, "Bearer sk-secret1234567890") {
+		t.Fatalf("secret leaked: %s", out)
+	}
+	if !utf8.ValidString(out) || !strings.Contains(out, "[truncated:") {
+		t.Fatalf("expected UTF-8-safe truncation marker, got %q", out)
+	}
+}
+
+// 未配置/非法配置回退默认值，越界值被限制到允许范围。
+func TestConfiguredErrorDetailMaxBytesDefaultsAndClamp(t *testing.T) {
+	db := setupDB(t)
+	if got := ConfiguredErrorDetailMaxBytes(db); got != MaxErrorDetailBytes {
+		t.Fatalf("default = %d, want %d", got, MaxErrorDetailBytes)
+	}
+	if _, err := db.Exec(`INSERT INTO settings (key, value) VALUES (?, 'abc')`, SettingErrorDetailMaxBytes); err != nil {
+		t.Fatal(err)
+	}
+	if got := ConfiguredErrorDetailMaxBytes(db); got != MaxErrorDetailBytes {
+		t.Fatalf("invalid value should fallback, got %d", got)
+	}
+	_, _ = db.Exec(`INSERT INTO settings (key, value) VALUES (?, '1') ON CONFLICT(key) DO UPDATE SET value='1'`, SettingErrorDetailMaxBytes)
+	if got := ConfiguredErrorDetailMaxBytes(db); got != MinErrorDetailBytes {
+		t.Fatalf("too small value should clamp to %d, got %d", MinErrorDetailBytes, got)
+	}
+	if got := ClampErrorDetailBytes(MaxErrorDetailBytes * 2); got != MaxErrorDetailBytes {
+		t.Fatalf("too large value should clamp to %d, got %d", MaxErrorDetailBytes, got)
+	}
+}
+
 func TestInsertLogsPersistsErrorFieldsSanitized(t *testing.T) {
 	db := setupDB(t)
 	now := models.Now()

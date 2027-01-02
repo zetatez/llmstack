@@ -679,22 +679,22 @@ onMounted(async () => {
             :row-class-name="keyRowClass"
             empty-text="No keys yet — add one or bulk import"
           >
-            <el-table-column label="Name" min-width="130" show-overflow-tooltip>
+            <el-table-column label="Name" min-width="110" show-overflow-tooltip>
               <template #default="{ row }">
                 <span class="key-name" :class="{ dim: !row.name }">{{ row.name || 'Unnamed key' }}</span>
               </template>
             </el-table-column>
-            <el-table-column label="User" min-width="150" show-overflow-tooltip>
+            <el-table-column label="User" min-width="130" show-overflow-tooltip>
               <template #default="{ row }">
                 <span class="user-email">{{ row.user_email || '—' }}</span>
               </template>
             </el-table-column>
-            <el-table-column label="Remark" min-width="140" show-overflow-tooltip>
+            <el-table-column label="Remark" min-width="110" show-overflow-tooltip>
               <template #default="{ row }">
-                <span :class="{ dim: !row.remark }">{{ row.remark || '—' }}</span>
+                <span class="remark-text" :class="{ dim: !row.remark }">{{ row.remark || '—' }}</span>
               </template>
             </el-table-column>
-            <el-table-column label="API Key" min-width="190" show-overflow-tooltip>
+            <el-table-column label="API Key" min-width="156" show-overflow-tooltip>
               <template #default="{ row }">
                 <div class="token-cell">
                   <code :class="{ dim: !canManageKey(row) || !row.key_tail }" :title="canManageKey(row) ? undefined : 'Only the owner can view or copy this key'">
@@ -706,7 +706,7 @@ onMounted(async () => {
                 </div>
               </template>
             </el-table-column>
-            <el-table-column label="Weight" width="88">
+            <el-table-column label="Weight" width="78">
               <template #default="{ row }">
                 <el-input-number
                   v-if="canManageKey(row)"
@@ -714,16 +714,16 @@ onMounted(async () => {
                   :min="1"
                   size="small"
                   controls-position="right"
-                  style="width: 76px"
+                  style="width: 64px"
                   @change="(v: any) => updateKeyWeight(row, v)"
                 />
                 <span v-else>{{ row.weight }}</span>
               </template>
             </el-table-column>
-            <el-table-column prop="last_used_at" label="Last used" width="130" sortable>
+            <el-table-column prop="last_used_at" label="Last used" width="124" sortable>
               <template #default="{ row }">{{ fmtDateTime(row.last_used_at, 'Never') }}</template>
             </el-table-column>
-            <el-table-column label="Status" width="190" fixed="right">
+            <el-table-column label="Status" width="132" fixed="right">
               <template #default="{ row }">
                 <div class="status-cell">
                   <el-switch v-if="canManageKey(row)" :model-value="row.enabled === 1" @change="toggleKey(row)" />
@@ -739,12 +739,12 @@ onMounted(async () => {
                 </div>
               </template>
             </el-table-column>
-            <el-table-column label="Actions" width="150" fixed="right" class-name="actions-col">
+            <el-table-column label="Actions" width="124" fixed="right" class-name="actions-col">
               <template #default="{ row }">
                 <template v-if="canManageKey(row)">
                   <el-button v-if="selected?.adapter !== 'deepgram'" link type="primary" size="small" @click="testKeyAction(row)">Test</el-button>
                   <el-button link type="primary" size="small" @click="openEditKey(row)">Edit</el-button>
-                  <el-button link type="danger" size="small" @click="removeKey(row)">Remove</el-button>
+                  <el-button link type="danger" size="small" @click="removeKey(row)">Delete</el-button>
                 </template>
                 <span v-else class="readonly-text">Read-only</span>
               </template>
@@ -799,7 +799,7 @@ onMounted(async () => {
             empty-text="No channels found"
             @row-click="focusChannel"
           >
-            <el-table-column label="Channel" min-width="160" show-overflow-tooltip>
+            <el-table-column label="Channel" min-width="140" show-overflow-tooltip>
               <template #default="{ row }">
                 <div class="channel-cell">
                   <span class="adapter-badge tiny" :class="row.adapter">{{ adapterTag(row.adapter) }}</span>
@@ -807,35 +807,35 @@ onMounted(async () => {
                 </div>
               </template>
             </el-table-column>
-            <el-table-column prop="base_url" label="Base URL" min-width="220" show-overflow-tooltip>
+            <el-table-column prop="base_url" label="Base URL" min-width="200" show-overflow-tooltip>
               <template #default="{ row }">
                 <code class="url-code">{{ row.base_url }}</code>
               </template>
             </el-table-column>
-            <el-table-column label="Protocol" width="84">
+            <el-table-column label="Protocol" width="72">
               <template #default="{ row }">{{ adapterShort(row.adapter) }}</template>
             </el-table-column>
-            <el-table-column prop="priority" label="Priority" width="64" />
-            <el-table-column prop="weight" label="Weight" width="62" />
-            <el-table-column prop="key_count" label="Keys" width="54">
+            <el-table-column prop="priority" label="Priority" width="58" />
+            <el-table-column prop="weight" label="Weight" width="56" />
+            <el-table-column prop="key_count" label="Keys" width="48">
               <template #default="{ row }">{{ row.key_count ?? 0 }}</template>
             </el-table-column>
-            <el-table-column prop="route_count" label="Routes" width="60">
+            <el-table-column prop="route_count" label="Routes" width="54">
               <template #default="{ row }">{{ row.route_count ?? 0 }}</template>
             </el-table-column>
-            <el-table-column label="Health" width="80">
+            <el-table-column label="Health" width="74">
               <template #default="{ row }">
                 <el-tag :type="row.health_state === 'cooldown' ? 'danger' : 'success'" size="small">
                   {{ row.health_state === 'cooldown' ? 'Cooling' : 'Healthy' }}
                 </el-tag>
               </template>
             </el-table-column>
-            <el-table-column label="Enabled" width="80">
+            <el-table-column label="Enabled" width="64">
               <template #default="{ row }">
                 <el-switch size="small" :disabled="!canManageChannel(row)" :model-value="row.enabled === 1" @click.stop @change="toggleChannel(row)" />
               </template>
             </el-table-column>
-            <el-table-column label="Actions" width="188" fixed="right" class-name="actions-col">
+            <el-table-column label="Actions" width="156" fixed="right" class-name="actions-col">
               <template #default="{ row }">
                 <el-button link type="primary" size="small" @click.stop="focusChannel(row)">View</el-button>
                 <template v-if="canManageChannel(row)">
@@ -1281,8 +1281,9 @@ onMounted(async () => {
   font-size: 12px;
 }
 .keys-table :deep(.el-table .cell) {
-  padding: 0 7px;
+  padding: 0 6px;
   line-height: 1.3;
+  white-space: nowrap;
 }
 .keys-table :deep(.el-table__header .el-table__cell) {
   height: 30px;
@@ -1325,8 +1326,15 @@ onMounted(async () => {
   font-size: 10px;
   height: 19px;
   padding: 0 6px;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 .key-name {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-weight: 600;
   color: var(--ll-ink);
 }
@@ -1336,8 +1344,20 @@ onMounted(async () => {
   white-space: nowrap;
 }
 .user-email {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-size: 11.5px;
   color: var(--ll-muted);
+}
+.remark-text {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .readonly-text {
   font-size: 11px;
@@ -1347,17 +1367,21 @@ onMounted(async () => {
 .token-cell {
   display: flex;
   align-items: center;
+  flex-wrap: nowrap;
   gap: 5px;
+  min-width: 0;
   white-space: nowrap;
 }
 .token-cell code {
+  flex: 0 1 auto;
+  min-width: 0;
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 11px;
   color: var(--ll-ink);
   background: var(--ll-soft);
   border-radius: 5px;
   padding: 2px 5px;
-  max-width: 116px;
+  max-width: 96px;
   overflow: hidden;
   text-overflow: ellipsis;
 }
@@ -1366,6 +1390,7 @@ onMounted(async () => {
   background: transparent;
 }
 .token-cell :deep(.el-button) {
+  flex-shrink: 0;
   padding: 2px 4px;
   height: auto;
   font-size: 11px;
@@ -1373,7 +1398,10 @@ onMounted(async () => {
 .status-cell {
   display: flex;
   align-items: center;
+  flex-wrap: nowrap;
   gap: 7px;
+  min-width: 0;
+  white-space: nowrap;
 }
 .status-cell :deep(.el-switch) {
   --el-switch-on-color: var(--ll-primary);
@@ -1384,6 +1412,20 @@ onMounted(async () => {
   display: flex;
   justify-content: flex-end;
   padding: 6px 12px 8px;
+}
+.keys-table :deep(.actions-col .cell) {
+  display: flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 6px;
+  white-space: nowrap;
+}
+.keys-table :deep(.actions-col .cell .el-button) {
+  margin-left: 0;
+  flex-shrink: 0;
+  height: auto;
+  padding: 1px 3px;
+  font-size: 11px;
 }
 
 /* ---------- All channels ---------- */
@@ -1445,11 +1487,13 @@ onMounted(async () => {
   font-size: 11px;
 }
 .channels-table :deep(.el-table__body .el-button + .el-button) {
-  margin-left: 6px;
+  margin-left: 0;
 }
 .channels-table :deep(.actions-col .cell) {
   display: inline-flex;
   align-items: center;
+  flex-wrap: nowrap;
+  gap: 5px;
   white-space: nowrap;
 }
 .channels-table .adapter-badge.tiny {

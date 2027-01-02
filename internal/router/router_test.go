@@ -324,3 +324,169 @@ func TestRecordStreamInterruptionTriggersCooldown(t *testing.T) {
 		t.Fatal("channel should be penalized after threshold")
 	}
 }
+
+// 渠道冷却到期后自动回到可正常选路的健康候选，且后台探测失败会重新退避（不永久放弃）。
+func TestExpiredChannelPenaltyRecoversForSelection(t *testing.T) {
+	p := NewPenalizer()
+	p.PenaliseChan(1, 5*time.Millisecond)
+	cooldown, _ := p.ChannelStates("m")
+	if _, ok := cooldown[1]; !ok {
+		t.Fatal("cooling channel should be excluded before expiry")
+	}
+	time.Sleep(15 * time.Millisecond)
+	if cooldown, _ := p.ChannelStates("m"); len(cooldown) != 0 {
+		t.Fatalf("expired channel should be selectable again, cooldown=%v", cooldown)
+	}
+	// 探测失败后重新进入冷却，且退避有上限。
+	p.PenaliseChan(2, 5*time.Millisecond)
+	time.Sleep(10 * time.Millisecond)
+	p.MarkChannelProbed(2, false)
+	if !p.ChPenalized(2) {
+		t.Fatal("failed channel probe should re-enter cooldown")
+	}
+	for i := 0; i < 20; i++ {
+		p.MarkChannelProbed(2, false)
+	}
+	if d := probeBackoff(20); d > maxProbeBackoff || d <= 0 {
+		t.Fatalf("probe backoff should be capped at %v, got %v", maxProbeBackoff, d)
+	}
+	p.MarkChannelProbed(2, true)
+	if p.ChPenalized(2) {
+		t.Fatal("successful probe should clear channel cooldown")
+	}
+}
+
+// Key 冷却到期后重新参与选路；后台探测失败按指数退避（带上限），成功即清除。
+func TestExpiredKeyPenaltyRecoversAndProbeBackoff(t *testing.T) {
+	p := NewPenalizer()
+	p.PenalizeKeyWithProbe(7, 5*time.Millisecond, 5*time.Millisecond)
+	penalized, _ := p.KeyStates("m")
+	if _, ok := penalized[7]; !ok {
+		t.Fatal("cooling key should be excluded before expiry")
+	}
+	time.Sleep(15 * time.Millisecond)
+	if penalized, _ := p.KeyStates("m"); len(penalized) != 0 {
+		t.Fatalf("expired key should be selectable again, penalized=%v", penalized)
+	}
+	// 重新冷却并模拟探测失败：重排到未来且退避递增。
+	p.PenalizeKeyWithProbe(8, time.Minute, 5*time.Millisecond)
+	p.mu.Lock()
+	st := p.key[8]
+	st.nextProbe = time.Now().Add(-time.Second)
+	p.key[8] = st
+	p.mu.Unlock()
+	p.MarkKeyProbed(8, 0)
+	if !p.KeyPenalized(8) || p.KeyProbeDue(8) {
+		t.Fatal("failed key probe should reschedule and keep cooldown")
+	}
+	if p.MarkKeySuccess(8) {
+		t.Fatal("non-quota key should not report quota cleared")
+	}
+	if p.KeyPenalized(8) {
+		t.Fatal("successful probe should clear key cooldown")
+	}
+}
+
+// 模型级拒权到期后出现在探测队列中，探测成功清除，失败重新退避。
+func TestExpiredModelDenialDueAndProbe(t *testing.T) {
+	p := NewPenalizer()
+	p.DenyModel(3, "m", 5*time.Millisecond)
+	for i := 0; i < failThreshold; i++ {
+		p.FailModelKey(9, "m", 5*time.Millisecond)
+	}
+	time.Sleep(15 * time.Millisecond)
+	refs := p.DueModelRefs()
+	if len(refs) != 2 {
+		t.Fatalf("expected 2 due model refs, got %+v", refs)
+	}
+	var chanRef, keyRef modelRef
+	for _, ref := range refs {
+		if ref.Key {
+			keyRef = ref
+		} else {
+			chanRef = ref
+		}
+	}
+	if chanRef.ID != 3 || keyRef.ID != 9 {
+		t.Fatalf("unexpected model refs: chan=%+v key=%+v", chanRef, keyRef)
+	}
+	// 过期后的拒权不再阻止选路（到期即允许重新尝试）。
+	if p.ModelDenied(3, "m") {
+		t.Fatal("expired channel model denial should not block routing")
+	}
+	if p.ModelDeniedKey(9, "m") {
+		t.Fatal("expired key model denial should not block routing")
+	}
+	// 失败的探测应重新排到未来。
+	p.MarkModelProbed(chanRef, false)
+	if len(p.DueModelRefs()) != 1 || p.DueModelRefs()[0].ID != 9 {
+		t.Fatalf("failed model probe should be rescheduled, due=%+v", p.DueModelRefs())
+	}
+	// Key 维度探测失败也按指数退避重排（不会永久放弃，也不会高频探测）。
+	p.MarkModelProbed(keyRef, false)
+	if len(p.DueModelRefs()) != 0 {
+		t.Fatalf("failed key model probe should be rescheduled to the future, due=%+v", p.DueModelRefs())
+	}
+	// 成功的探测清除拒权。
+	p.MarkModelProbed(keyRef, true)
+	if p.ModelDeniedKey(9, "m") {
+		t.Fatal("successful model probe should clear key model denial")
+	}
+}
+
+// Key 维度模型拒权到期后即可重新参与选路；渠道/Key 冷却到期后也不再阻塞选路。
+func TestExpiredDenialsAndCooldownsAllowRouting(t *testing.T) {
+	r := &Router{pen: NewPenalizer()}
+	cands := []Candidate{mkCandidate(1, 0, 1, 0, 1), mkCandidate(2, 1, 1, 1, 1)}
+	// 渠道 1 被模型拒权 1ms；在冷却期内只应选渠道 2。
+	r.pen.DenyModel(1, "m", 30*time.Millisecond)
+	if p := r.pickByPriority(cands, map[int64]bool{}, "m"); p == nil || p.Channel.ID != 2 {
+		t.Fatalf("channel 1 should be skipped while model is denied, got %+v", p)
+	}
+	time.Sleep(40 * time.Millisecond)
+	// 到期后渠道 1 恢复可选（可能是 1 或 2，但被选中的集合应重新包含 1）。
+	seen1 := false
+	for i := 0; i < 50; i++ {
+		if p := r.pickByPriority(cands, map[int64]bool{2: true}, "m"); p != nil && p.Channel.ID == 1 {
+			seen1 = true
+			break
+		}
+	}
+	if !seen1 {
+		t.Fatal("expired channel model denial should allow channel 1 to be routed again")
+	}
+	// Key 维度模型拒权到期后不再出现在 denied 集合。
+	for i := 0; i < failThreshold; i++ {
+		r.pen.FailModelKey(77, "m", 20*time.Millisecond)
+	}
+	if _, denied := r.pen.KeyStates("m"); !hasKey(denied, 77) {
+		t.Fatal("precondition: key 77 should be denied before expiry")
+	}
+	time.Sleep(30 * time.Millisecond)
+	if _, denied := r.pen.KeyStates("m"); hasKey(denied, 77) {
+		t.Fatal("expired key model denial should allow routing again")
+	}
+	// 渠道冷却到期后不再出现在 cooldown 集合，Key 冷却到期后不再出现在 penalized 集合。
+	r.pen.PenaliseChan(3, 20*time.Millisecond)
+	r.pen.PenalizeKeyWithProbe(88, 20*time.Millisecond, 5*time.Millisecond)
+	cooldown, _ := r.pen.ChannelStates("m")
+	if !hasKey(cooldown, 3) {
+		t.Fatal("precondition: channel 3 should be cooling before expiry")
+	}
+	penalized, _ := r.pen.KeyStates("m")
+	if !hasKey(penalized, 88) {
+		t.Fatal("precondition: key 88 should be penalized before expiry")
+	}
+	time.Sleep(30 * time.Millisecond)
+	if cooldown, _ := r.pen.ChannelStates("m"); len(cooldown) != 0 {
+		t.Fatalf("expired channel cooldown should be selectable, got %v", cooldown)
+	}
+	if penalized, _ := r.pen.KeyStates("m"); len(penalized) != 0 {
+		t.Fatalf("expired key cooldown should be selectable, got %v", penalized)
+	}
+}
+
+func hasKey(m map[int64]struct{}, id int64) bool {
+	_, ok := m[id]
+	return ok
+}

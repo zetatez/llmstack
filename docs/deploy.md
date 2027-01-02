@@ -84,7 +84,60 @@ make up
 sqlite3 data/llmstack.db ".backup "$HOME/llmstack-backups/llmstack-$(date +%F-%H%M%S).db""
 ```
 
-云端建议配合 `systemd` timer 每日执行冷备份或 `.backup`，并保留最近若干份；恢复时停服务 → 用备份替换 `data/llmstack.db*` → 启动，并用 `PRAGMA integrity_check;` 验证。
+### 自动备份（systemd timer）
+
+仓库自带 `scripts/backup-db.py`：使用 python3 内置 `sqlite3` 的在线 `backup()` API（WAL 模式下无需停服务、不依赖 `sqlite3` CLI），备份完成后执行 `PRAGMA integrity_check`，仅在校验 `ok` 时保留。
+
+```bash
+# 手动试跑（参数可省略，默认 /opt/llmstack/data/llmstack.db -> /opt/llmstack/backups）
+python3 scripts/backup-db.py \
+  --db /opt/llmstack/data/llmstack.db \
+  --backup-dir /opt/llmstack/backups \
+  --keep-count 14 --keep-days 14
+```
+
+- 产物布局：成功备份写入 `<backup-dir>/auto/<时间戳>/llmstack.db`（单文件、回滚日志模式，无 `-wal/-shm` 侧车文件）；`integrity_check` 失败时移到 `<backup-dir>/failed/<时间戳>/` 并返回非零退出码；备份 API 本身失败返回非零且不保留半成品。
+- 保留策略：`--keep-count`（默认 14 份）与 `--keep-days`（默认 14 天）取并集保留——新于 N 天或位于最新 N 份内的 `auto/` 备份保留，其余 `auto/` 目录清理。**只清理 `<backup-dir>/auto/` 内的自动备份目录，不会触碰 `<backup-dir>/` 下的手工备份**（如 `20261228-233900-before-deploy/` 等）。
+- 日志输出到 stdout，systemd 下自动进入 journal。
+
+裸二进制 / systemd 部署时安装定时任务（每日 03:30，带随机延迟，开机补跑）：
+
+```bash
+sudo install -d -m 0755 /opt/llmstack/scripts
+sudo install -m 0755 scripts/backup-db.py /opt/llmstack/scripts/backup-db.py
+sudo install -d -o llmstack -g llmstack -m 0700 \
+  /opt/llmstack/backups/auto /opt/llmstack/backups/failed
+
+sudo cp scripts/llmstack-backup.service /etc/systemd/system/
+sudo cp scripts/llmstack-backup.timer   /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now llmstack-backup.timer
+
+# 立即验证一次
+sudo systemctl start llmstack-backup.service
+systemctl list-timers --all | grep llmstack-backup
+journalctl -u llmstack-backup.service --no-pager -n 30
+```
+
+`llmstack-backup.service` 以 `llmstack` 用户运行（`ProtectSystem=strict` + `ReadWritePaths=/opt/llmstack/backups`），调用 `/usr/bin/python3 /opt/llmstack/scripts/backup-db.py`。修改定时表达式可编辑 `/etc/systemd/system/llmstack-backup.timer` 后 `systemctl daemon-reload && systemctl restart llmstack-backup.timer`。
+
+### 从备份恢复
+
+```bash
+sudo systemctl stop llmstack
+# 选用校验通过的备份（auto/ 或 failed/ 以外的可信备份）
+sudo -u llmstack cp /opt/llmstack/backups/auto/<时间戳>/llmstack.db /opt/llmstack/data/llmstack.db
+# 清理遗留的 WAL/SHM 侧车文件，避免与旧库混用
+sudo rm -f /opt/llmstack/data/llmstack.db-wal /opt/llmstack/data/llmstack.db-shm
+sudo chown llmstack:llmstack /opt/llmstack/data/llmstack.db
+sudo systemctl start llmstack
+
+# 启动前可用 python3 校验：
+python3 -c 'import sqlite3,sys; print(sqlite3.connect("file:"+sys.argv[1]+"?mode=ro", uri=True).execute("PRAGMA integrity_check").fetchone()[0])' \
+  /opt/llmstack/data/llmstack.db
+```
+
+Docker Compose 部署可把上述 timer 的 `ExecStart` 路径对应到挂载的 `./data/llmstack.db` 与 `./backups`；恢复时同样先 `make down`，替换 `data/llmstack.db` 并清理 `-wal/-shm` 后再 `make up`。
 
 > ⚠️ `encrypt_seed` 一旦有数据就不可更换（换了既有渠道 Key 无法解密）；历史库若把种子持久化在 DB 的 `settings` 表里，**备份 DB 即等于备份了种子**。不要只备份 `data/` 而丢失 `config.yaml`。
 
@@ -154,6 +207,8 @@ WantedBy=multi-user.target
 ```bash
 sudo systemctl daemon-reload && sudo systemctl enable --now llmstack
 ```
+
+随后按上文「自动备份（systemd timer）」安装 `llmstack-backup.service` / `llmstack-backup.timer`，即可每日自动在线备份并做完整性校验。
 
 ## 五、常见问题
 

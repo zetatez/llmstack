@@ -39,6 +39,7 @@ func InsertLogs(db *sql.DB, logs []*models.RequestLog) error {
 	if len(logs) == 0 {
 		return nil
 	}
+	detailLimit := ConfiguredErrorDetailMaxBytes(db)
 	var sb strings.Builder
 	args := make([]any, 0, len(logs)*17)
 	sb.WriteString(`INSERT INTO request_logs (` + insertLogCols + `) VALUES `)
@@ -50,7 +51,7 @@ func InsertLogs(db *sql.DB, logs []*models.RequestLog) error {
 		day, hour := logBucketKeys(l.CreatedAt)
 		args = append(args, l.UserID, l.DisplayModel, l.ChannelID, l.KeyID, l.UpstreamModel,
 			l.PromptTokens, l.CompletionTokens, l.TotalTokens, l.LatencyMS,
-			l.Status, l.ErrorCode, SanitizeErrorDetail(l.ErrorDetail), l.UpstreamStatus, l.Stream, l.CreatedAt, day, hour)
+			l.Status, l.ErrorCode, SanitizeErrorDetailWithLimit(l.ErrorDetail, detailLimit), l.UpstreamStatus, l.Stream, l.CreatedAt, day, hour)
 	}
 	_, err := db.Exec(sb.String(), args...)
 	return err
@@ -491,6 +492,41 @@ func DeleteOldLogs(db *sql.DB, cutoff int64) (int64, error) {
 		return 0, err
 	}
 	return res.RowsAffected()
+}
+
+// PruneOldErrorDetails 分批清空创建时间早于 cutoff 的历史日志 error_detail（保留日志行与其他字段）。
+// 每批单独 UPDATE，避免长事务长时间占用 SQLite 写锁；返回清空的详情条数。
+func PruneOldErrorDetails(db *sql.DB, cutoff int64, batchSize int) (int64, error) {
+	if batchSize <= 0 {
+		batchSize = 500
+	}
+	var total int64
+	for {
+		res, err := db.Exec(`
+			UPDATE request_logs SET error_detail=''
+			WHERE id IN (
+				SELECT id FROM request_logs
+				WHERE created_at < ? AND error_detail <> ''
+				ORDER BY id LIMIT ?
+			)`, cutoff, batchSize)
+		if err != nil {
+			return total, err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return total, err
+		}
+		total += n
+		if n < int64(batchSize) {
+			return total, nil
+		}
+	}
+}
+
+// CheckpointWAL 在清理/裁剪真正修改数据后截断 WAL 文件，回收磁盘空间。
+func CheckpointWAL(db *sql.DB) error {
+	var busy, logFrames, checkpointed int
+	return db.QueryRow(`PRAGMA wal_checkpoint(TRUNCATE)`).Scan(&busy, &logFrames, &checkpointed)
 }
 
 // RecentFailures 最近 N 条失败日志。

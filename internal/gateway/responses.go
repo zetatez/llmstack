@@ -26,11 +26,25 @@ import (
 
 // responsesBody 是 Responses API 请求体中最常用的字段。
 type responsesBody struct {
-	Model           string          `json:"model"`
-	Instructions    string          `json:"instructions"`
-	Input           json.RawMessage `json:"input"`
-	MaxOutputTokens int             `json:"max_output_tokens"`
-	Stream          bool            `json:"stream"`
+	Model             string          `json:"model"`
+	Instructions      string          `json:"instructions"`
+	Input             json.RawMessage `json:"input"`
+	MaxOutputTokens   int             `json:"max_output_tokens"`
+	Stream            bool            `json:"stream"`
+	Tools             json.RawMessage `json:"tools"`
+	ToolChoice        json.RawMessage `json:"tool_choice"`
+	ParallelToolCalls *bool           `json:"parallel_tool_calls"`
+	Text              *struct {
+		Format *struct {
+			Type   string          `json:"type"`
+			Name   string          `json:"name"`
+			Schema json.RawMessage `json:"schema"`
+			Strict *bool           `json:"strict"`
+		} `json:"format"`
+	} `json:"text"`
+	Reasoning *struct {
+		Effort string `json:"effort"`
+	} `json:"reasoning"`
 }
 
 // maxResponsesFrameBytes caps one buffered upstream SSE frame in /v1/responses
@@ -310,6 +324,8 @@ func responsesStream(c *gin.Context, a *app.App, bus *logbus.Bus, rt *router.Rou
 		}
 	} else if frameOverflow {
 		// 超限时 feed 已发过 response.failed 并标记错误；这里不再发 response.completed。
+		// 仍把之后成功解析的普通内容/工具项落成事件，避免丢失已知输出。
+		conv.finalize(sr.Route.UpstreamModel)
 		logEntry.Status = "error"
 	} else {
 		conv.finalize(sr.Route.UpstreamModel)
@@ -341,14 +357,24 @@ func responsesStream(c *gin.Context, a *app.App, bus *logbus.Bus, rt *router.Rou
 // 先出现 reasoning_content → 建 reasoning item；后出现 content → 建 message item；末尾各自 done。
 // 符合 OpenAI Responses 流协议（推理模型必须先发 reasoning item）。
 type responsesSSE struct {
-	sw       *sseEmitter
-	reasonID string
-	msgID    string
-	reason   strings.Builder
-	msg      strings.Builder
+	sw        *sseEmitter
+	reasonID  string
+	reason    strings.Builder
+	content   strings.Builder
+	msgID     string
+	msg       strings.Builder
+	toolCalls map[int]*streamToolCall
+	toolOrder []int
+	finalized bool
+	builtOut  []any
 }
 
-// ingestFrame 处理一个完整 SSE 帧（含尾部 \n\n）。
+type streamToolCall struct {
+	ID   string
+	Name string
+	Args strings.Builder
+}
+
 func (r *responsesSSE) ingestFrame(frame []byte) {
 	line := strings.TrimSpace(string(frame))
 	if !strings.HasPrefix(line, "data:") {
@@ -363,6 +389,15 @@ func (r *responsesSSE) ingestFrame(frame []byte) {
 			Delta struct {
 				Content          string `json:"content"`
 				ReasoningContent string `json:"reasoning_content"`
+				ToolCalls        []struct {
+					Index    int    `json:"index"`
+					ID       string `json:"id"`
+					Type     string `json:"type"`
+					Function struct {
+						Name      string `json:"name"`
+						Arguments string `json:"arguments"`
+					} `json:"function"`
+				} `json:"tool_calls"`
 			} `json:"delta"`
 		} `json:"choices"`
 	}
@@ -374,7 +409,25 @@ func (r *responsesSSE) ingestFrame(frame []byte) {
 		r.emitReason(d.ReasoningContent)
 	}
 	if d.Content != "" {
-		r.emitText(d.Content)
+		r.content.WriteString(d.Content)
+	}
+	for _, tc := range d.ToolCalls {
+		if r.toolCalls == nil {
+			r.toolCalls = map[int]*streamToolCall{}
+		}
+		st := r.toolCalls[tc.Index]
+		if st == nil {
+			st = &streamToolCall{}
+			r.toolCalls[tc.Index] = st
+			r.toolOrder = append(r.toolOrder, tc.Index)
+		}
+		if tc.ID != "" {
+			st.ID = tc.ID
+		}
+		if tc.Function.Name != "" {
+			st.Name = tc.Function.Name
+		}
+		st.Args.WriteString(tc.Function.Arguments)
 	}
 }
 
@@ -385,7 +438,6 @@ func (r *responsesSSE) emitReason(delta string) {
 			"type": "response.output_item.added", "output_index": 0,
 			"item": map[string]any{"id": r.reasonID, "type": "reasoning", "status": "in_progress", "summary": []any{}},
 		})
-		// 必须先用 summary_part.added 填充 summary[0]，否则后续 summary_text.delta 会因缺内容而报错
 		r.sw.emit("response.reasoning_summary_part.added", map[string]any{
 			"type": "response.reasoning_summary_part.added", "item_id": r.reasonID, "output_index": 0, "summary_index": 0,
 			"part": map[string]any{"type": "summary_text", "text": ""},
@@ -394,25 +446,6 @@ func (r *responsesSSE) emitReason(delta string) {
 	r.reason.WriteString(delta)
 	r.sw.emit("response.reasoning_summary_text.delta", map[string]any{
 		"type": "response.reasoning_summary_text.delta", "item_id": r.reasonID, "output_index": 0, "summary_index": 0, "delta": delta,
-	})
-}
-
-func (r *responsesSSE) emitText(delta string) {
-	if r.msgID == "" {
-		r.msgID = "msg_" + randHex(10)
-		idx := r.msgOutputIndex()
-		r.sw.emit("response.output_item.added", map[string]any{
-			"type": "response.output_item.added", "output_index": idx,
-			"item": map[string]any{"id": r.msgID, "type": "message", "status": "in_progress", "role": "assistant", "content": []any{}},
-		})
-		r.sw.emit("response.content_part.added", map[string]any{
-			"type": "response.content_part.added", "item_id": r.msgID, "output_index": idx, "content_index": 0,
-			"part": map[string]any{"type": "output_text", "text": "", "annotations": []any{}},
-		})
-	}
-	r.msg.WriteString(delta)
-	r.sw.emit("response.output_text.delta", map[string]any{
-		"type": "response.output_text.delta", "item_id": r.msgID, "output_index": r.msgOutputIndex(), "content_index": 0, "delta": delta,
 	})
 }
 
@@ -430,40 +463,135 @@ func (r *responsesSSE) reasonItem() any {
 	}
 }
 
-func (r *responsesSSE) msgItem() any {
-	return map[string]any{
-		"id": r.msgID, "type": "message", "status": "completed", "role": "assistant",
-		"content": []any{map[string]any{"type": "output_text", "text": r.msg.String(), "annotations": []any{}}},
+func (r *responsesSSE) contentSegments() []normalizedSegment {
+	segs := parseDSMLContent(r.content.String())
+	for _, idx := range r.toolOrder {
+		st := r.toolCalls[idx]
+		if st == nil || st.Name == "" {
+			continue
+		}
+		id := st.ID
+		if id == "" {
+			id = "call_" + randHex(10)
+		}
+		segs = append(segs, normalizedSegment{Call: &normalizedCall{
+			CallID: id, Name: st.Name, Arguments: chatArgsString(json.RawMessage(st.Args.String())),
+		}})
 	}
+	return segs
 }
 
 func (r *responsesSSE) buildOutput() []any {
-	if r.reasonID == "" && r.msgID == "" {
-		// 没有任何输出（异常）：给一个空消息兜底，避免 Codex 收不到 message
-		r.msgID = "msg_" + randHex(10)
+	if r.finalized && r.builtOut != nil {
+		return r.builtOut
 	}
-	out := make([]any, 0, 2)
+	out := make([]any, 0, 4)
 	if r.reasonID != "" {
 		out = append(out, r.reasonItem())
 	}
-	if r.msgID != "" {
-		out = append(out, r.msgItem())
+	for _, seg := range r.contentSegments() {
+		if seg.Call != nil {
+			out = append(out, functionCallItem(seg.Call))
+		} else if seg.Text != "" {
+			out = append(out, map[string]any{
+				"id": "msg_" + randHex(10), "type": "message", "status": "completed", "role": "assistant",
+				"content": []any{map[string]any{"type": "output_text", "text": seg.Text, "annotations": []any{}}},
+			})
+		}
+	}
+	if len(out) == 0 && r.reasonID == "" {
+		r.msgID = "msg_" + randHex(10)
+		out = append(out, map[string]any{
+			"id": r.msgID, "type": "message", "status": "completed", "role": "assistant",
+			"content": []any{map[string]any{"type": "output_text", "text": "", "annotations": []any{}}},
+		})
 	}
 	return out
 }
 
-// finalize 依序发 reasoning / message 两个 output_item.done。
 func (r *responsesSSE) finalize(model string) {
+	if r.finalized {
+		return
+	}
+	idx := 0
+	out := make([]any, 0, 4)
 	if r.reasonID != "" {
+		item := r.reasonItem()
+		out = append(out, item)
 		r.sw.emit("response.output_item.done", map[string]any{
-			"type": "response.output_item.done", "output_index": 0, "item": r.reasonItem(),
+			"type": "response.output_item.done", "output_index": idx, "item": item,
 		})
+		idx++
 	}
-	if r.msgID != "" {
+	for _, seg := range r.contentSegments() {
+		if seg.Call != nil {
+			item := functionCallItem(seg.Call)
+			added := map[string]any{
+				"id": item["id"], "type": "function_call", "status": "in_progress",
+				"call_id": seg.Call.CallID, "name": seg.Call.Name, "arguments": "",
+			}
+			r.sw.emit("response.output_item.added", map[string]any{
+				"type": "response.output_item.added", "output_index": idx, "item": added,
+			})
+			if seg.Call.Arguments != "" {
+				r.sw.emit("response.function_call_arguments.delta", map[string]any{
+					"type": "response.function_call_arguments.delta", "item_id": item["id"],
+					"output_index": idx, "delta": seg.Call.Arguments,
+				})
+			}
+			r.sw.emit("response.function_call_arguments.done", map[string]any{
+				"type": "response.function_call_arguments.done", "item_id": item["id"],
+				"output_index": idx, "arguments": item["arguments"],
+			})
+			r.sw.emit("response.output_item.done", map[string]any{
+				"type": "response.output_item.done", "output_index": idx, "item": item,
+			})
+			out = append(out, item)
+			idx++
+			continue
+		}
+		if seg.Text == "" {
+			continue
+		}
+		itemID := "msg_" + randHex(10)
+		msgItem := map[string]any{
+			"id": itemID, "type": "message", "status": "completed", "role": "assistant",
+			"content": []any{map[string]any{"type": "output_text", "text": seg.Text, "annotations": []any{}}},
+		}
+		r.sw.emit("response.output_item.added", map[string]any{
+			"type": "response.output_item.added", "output_index": idx,
+			"item": map[string]any{"id": itemID, "type": "message", "status": "in_progress", "role": "assistant", "content": []any{}},
+		})
+		r.sw.emit("response.content_part.added", map[string]any{
+			"type": "response.content_part.added", "item_id": itemID, "output_index": idx, "content_index": 0,
+			"part": map[string]any{"type": "output_text", "text": "", "annotations": []any{}},
+		})
+		r.sw.emit("response.output_text.delta", map[string]any{
+			"type": "response.output_text.delta", "item_id": itemID, "output_index": idx, "content_index": 0, "delta": seg.Text,
+		})
 		r.sw.emit("response.output_item.done", map[string]any{
-			"type": "response.output_item.done", "output_index": r.msgOutputIndex(), "item": r.msgItem(),
+			"type": "response.output_item.done", "output_index": idx, "item": msgItem,
 		})
+		out = append(out, msgItem)
+		idx++
 	}
+	if len(out) == 0 && r.reasonID == "" {
+		itemID := "msg_" + randHex(10)
+		msgItem := map[string]any{
+			"id": itemID, "type": "message", "status": "completed", "role": "assistant",
+			"content": []any{map[string]any{"type": "output_text", "text": "", "annotations": []any{}}},
+		}
+		r.sw.emit("response.output_item.added", map[string]any{
+			"type": "response.output_item.added", "output_index": idx,
+			"item": map[string]any{"id": itemID, "type": "message", "status": "in_progress", "role": "assistant", "content": []any{}},
+		})
+		r.sw.emit("response.output_item.done", map[string]any{
+			"type": "response.output_item.done", "output_index": idx, "item": msgItem,
+		})
+		out = append(out, msgItem)
+	}
+	r.finalized = true
+	r.builtOut = out
 }
 
 const (
@@ -567,6 +695,65 @@ func responsesToChat(rb responsesBody) ([]byte, error) {
 	if rb.MaxOutputTokens > 0 {
 		req["max_tokens"] = rb.MaxOutputTokens
 	}
+	if rb.Text != nil && rb.Text.Format != nil && rb.Text.Format.Type == "json_schema" && rb.Text.Format.Name != "" {
+		rf := map[string]any{
+			"type": "json_schema",
+			"json_schema": map[string]any{
+				"name":   rb.Text.Format.Name,
+				"schema": json.RawMessage(rb.Text.Format.Schema),
+			},
+		}
+		if rb.Text.Format.Strict != nil {
+			rf["json_schema"].(map[string]any)["strict"] = *rb.Text.Format.Strict
+		}
+		req["response_format"] = rf
+	}
+	if len(rb.Tools) > 0 && string(rb.Tools) != "null" {
+		var tools []map[string]any
+		if json.Unmarshal(rb.Tools, &tools) == nil {
+			var out []map[string]any
+			for _, t := range tools {
+				if t["type"] == "function" {
+					if fn, ok := t["function"].(map[string]any); ok {
+						out = append(out, map[string]any{"type": "function", "function": fn})
+						continue
+					}
+					fn := map[string]any{"name": t["name"]}
+					if d, ok := t["description"]; ok {
+						fn["description"] = d
+					}
+					if p, ok := t["parameters"]; ok {
+						fn["parameters"] = p
+					} else {
+						fn["parameters"] = map[string]any{"type": "object", "properties": map[string]any{}}
+					}
+					out = append(out, map[string]any{"type": "function", "function": fn})
+				}
+			}
+			if len(out) > 0 {
+				req["tools"] = out
+			}
+		}
+	}
+	if len(rb.ToolChoice) > 0 && string(rb.ToolChoice) != "null" {
+		var tc any
+		if json.Unmarshal(rb.ToolChoice, &tc) == nil {
+			if m, ok := tc.(map[string]any); ok && m["type"] == "function" {
+				if name, ok := m["name"].(string); ok && name != "" {
+					tc = map[string]any{"type": "function", "function": map[string]any{"name": name}}
+				}
+			}
+			req["tool_choice"] = tc
+		}
+	}
+	if rb.ParallelToolCalls != nil {
+		req["parallel_tool_calls"] = *rb.ParallelToolCalls
+	}
+	if rb.Reasoning != nil && rb.Reasoning.Effort != "" {
+		req["reasoning_effort"] = rb.Reasoning.Effort
+	}
+	// Chat Completions 上游（DeepSeek / OpenAI 兼容）不识别 Responses 专属字段；
+	// 这里只保留已翻译字段，避免透传导致上游 400。
 	return json.Marshal(req)
 }
 
@@ -591,27 +778,101 @@ func parseResponsesInput(raw json.RawMessage) ([]map[string]any, error) {
 			return nil, err
 		}
 		if msg != nil {
+			// Codex 并行工具调用会把同一轮 assistant 的多个 function_call
+			// 作为多个相邻 item 发送；chat/completions 上游通常要求合并成
+			// 同一条 assistant 消息的 tool_calls 数组。
+			if msg["role"] == "assistant" && len(out) > 0 && out[len(out)-1]["role"] == "assistant" {
+				mergeAssistantMessage(out[len(out)-1], msg)
+				continue
+			}
 			out = append(out, msg)
 		}
 	}
 	return out, nil
 }
 
+// mergeAssistantMessage 把相邻的 assistant 文本/工具调用合并为一条 chat 消息。
+func mergeAssistantMessage(dst, src map[string]any) {
+	if content, _ := src["content"].(string); content != "" {
+		if prev, ok := dst["content"].(string); ok && prev != "" {
+			dst["content"] = prev + content
+		} else {
+			dst["content"] = content
+		}
+	}
+	if calls, ok := src["tool_calls"].([]any); ok && len(calls) > 0 {
+		if prev, ok := dst["tool_calls"].([]any); ok {
+			dst["tool_calls"] = append(prev, calls...)
+		} else {
+			dst["tool_calls"] = calls
+		}
+	}
+}
+
 // responsesItemToChat 规整单个 input item 为 chat {role, content}。
 func responsesItemToChat(raw json.RawMessage) (map[string]any, error) {
 	var it struct {
-		Role    string `json:"role"`
-		Type    string `json:"type"`
-		Content any    `json:"content"` // string 或 []part
-		Text    string `json:"text"`
+		Role      string          `json:"role"`
+		Type      string          `json:"type"`
+		Content   any             `json:"content"` // string 或 []part
+		Text      string          `json:"text"`
+		CallID    string          `json:"call_id"`
+		Name      string          `json:"name"`
+		Arguments json.RawMessage `json:"arguments"`
+		Output    any             `json:"output"`
 	}
 	if err := json.Unmarshal(raw, &it); err != nil {
 		return nil, err
+	}
+	if it.Type == "function_call" {
+		args := chatArgsString(it.Arguments)
+		id := it.CallID
+		if id == "" {
+			id = "call_" + randHex(10)
+		}
+		return map[string]any{
+			"role": "assistant", "content": nil,
+			"tool_calls": []any{map[string]any{
+				"id": id, "type": "function",
+				"function": map[string]any{"name": it.Name, "arguments": args},
+			}},
+		}, nil
+	}
+	if it.Type == "function_call_output" {
+		out := ""
+		switch v := it.Output.(type) {
+		case string:
+			out = v
+		case []any:
+			for _, p := range v {
+				if pm, ok := p.(map[string]any); ok {
+					if s2, ok := pm["text"].(string); ok {
+						out += s2
+					}
+				}
+			}
+		case nil:
+			switch v2 := it.Content.(type) {
+			case string:
+				out = v2
+			}
+		default:
+			b, _ := json.Marshal(v)
+			out = string(b)
+		}
+		return map[string]any{"role": "tool", "tool_call_id": it.CallID, "content": out}, nil
+	}
+	if it.Type == "reasoning" {
+		return nil, nil
 	}
 	role := it.Role
 	if role == "" {
 		// 内容只有 text（如 {type:"message", role,...} 或纯文本）
 		role = "user"
+	}
+	if role == "developer" {
+		// chat/completions 上游（如 DeepSeek）普遍只认 system/user/assistant/tool。
+		role = "system"
 	}
 	var text string
 	switch v := it.Content.(type) {
@@ -622,9 +883,21 @@ func responsesItemToChat(raw json.RawMessage) (map[string]any, error) {
 		for _, p := range parts {
 			if pm, ok := p.(map[string]any); ok {
 				switch pm["type"] {
-				case "input_text", "output_text", "text":
+				case "input_text", "output_text", "text", "summary_text", "refusal":
 					if s, ok := pm["text"].(string); ok {
 						text += s
+					}
+				case "input_image":
+					if u, ok := pm["image_url"].(string); ok && u != "" {
+						text += "\n[image: " + u + "]"
+					}
+				case "input_file":
+					name, _ := pm["filename"].(string)
+					if name == "" {
+						name, _ = pm["file_id"].(string)
+					}
+					if name != "" {
+						text += "\n[file: " + name + "]"
 					}
 				}
 			}
@@ -647,9 +920,10 @@ func chatToResponse(chat []byte, displayModel, upstreamModel string, l *models.R
 		Choices []struct {
 			Index   int `json:"index"`
 			Message struct {
-				Role      string `json:"role"`
-				Content   string `json:"content"`
-				Reasoning string `json:"reasoning_content"`
+				Role      string         `json:"role"`
+				Content   string         `json:"content"`
+				Reasoning string         `json:"reasoning_content"`
+				ToolCalls []chatToolCall `json:"tool_calls"`
 			} `json:"message"`
 			FinishReason string `json:"finish_reason"`
 		} `json:"choices"`
@@ -657,18 +931,44 @@ func chatToResponse(chat []byte, displayModel, upstreamModel string, l *models.R
 	var output []any
 	_ = json.Unmarshal(chat, &cc)
 	for _, ch := range cc.Choices {
-		itemID := "msg_" + randHex(10)
-		content := []any{map[string]any{
-			"type": "output_text", "text": ch.Message.Content, "annotations": []any{},
-		}}
-		if ch.Message.Reasoning != "" {
-			content = append(content, map[string]any{
-				"type": "reasoning", "summary": []any{map[string]any{"type": "summary_text", "text": ch.Message.Reasoning}},
+		segs := parseDSMLContent(ch.Message.Content)
+		for _, c := range normalizeStructuredCalls(ch.Message.ToolCalls) {
+			segs = append(segs, normalizedSegment{Call: c})
+		}
+		wroteText := false
+		for _, seg := range segs {
+			if seg.Call != nil {
+				output = append(output, functionCallItem(seg.Call))
+				continue
+			}
+			if seg.Text == "" {
+				continue
+			}
+			content := []any{map[string]any{
+				"type": "output_text", "text": seg.Text, "annotations": []any{},
+			}}
+			if !wroteText && ch.Message.Reasoning != "" {
+				content = append(content, map[string]any{
+					"type": "reasoning", "summary": []any{map[string]any{"type": "summary_text", "text": ch.Message.Reasoning}},
+				})
+			}
+			wroteText = true
+			output = append(output, map[string]any{
+				"id": "msg_" + randHex(10), "type": "message", "status": "completed", "role": "assistant",
+				"content": content,
 			})
 		}
+		if !wroteText && ch.Message.Reasoning != "" {
+			output = append(output, map[string]any{
+				"id": "reason_" + randHex(10), "type": "reasoning", "status": "completed",
+				"summary": []any{map[string]any{"type": "summary_text", "text": ch.Message.Reasoning}},
+			})
+		}
+	}
+	if len(output) == 0 {
 		output = append(output, map[string]any{
-			"id": itemID, "type": "message", "status": "completed", "role": "assistant",
-			"content": content,
+			"id": "msg_" + randHex(10), "type": "message", "status": "completed", "role": "assistant",
+			"content": []any{map[string]any{"type": "output_text", "text": "", "annotations": []any{}}},
 		})
 	}
 	id := cc.ID

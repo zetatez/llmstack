@@ -11,3 +11,24 @@ admin_password: ""
 smtp:
   host: ""
   from: "LLMSTACK <noreply@example.com>"
+
+# Failover / self-healing (runtime settings live in the admin Settings page;
+# defaults shown for reference, unset values use these):
+# circuit_fail_threshold: 6
+# circuit_fail_window_s: 30
+# circuit_quota_cooldown_s: 10
+# circuit_probe_backoff_s: 10
+# circuit_probe_max_backoff_s: 300
+# Auth endpoint rate limits (also editable in the admin Settings page):
+# auth_login_ip_per_min: 20
+# auth_login_email_per_min: 10
+# auth_send_code_ip_per_15min: 10
+# auth_send_code_email_per_15min: 3
+# auth_send_code_email_per_day: 10
+# auth_register_ip_per_15min: 10
+
+# Request log retention / error detail storage (runtime settings live in the
+# admin Settings page; defaults shown for reference, unset values use these):
+# log_retain_days: 30                 # delete logs older than N days (0 = keep)
+# log_error_detail_retain_days: 7     # clear only error_detail on older rows (0 = keep)
+# log_error_detail_max_bytes: 65536   # max stored error_detail bytes (256..65536)

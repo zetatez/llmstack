@@ -1,0 +1,20 @@
+[Unit]
+Description=LLMSTACK SQLite online backup with integrity check
+Wants=network-online.target
+After=network-online.target llmstack.service
+
+[Service]
+Type=oneshot
+User=llmstack
+Group=llmstack
+WorkingDirectory=/opt/llmstack
+ExecStart=/usr/bin/python3 /opt/llmstack/scripts/backup-db.py --db /opt/llmstack/data/llmstack.db --backup-dir /opt/llmstack/backups
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/llmstack/backups
+
+[Install]
+WantedBy=multi-user.target

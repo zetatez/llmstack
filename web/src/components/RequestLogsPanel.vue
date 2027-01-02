@@ -263,31 +263,31 @@ onMounted(async () => {
       :empty-text="compact ? 'No requests yet' : 'No logs found'"
       class="log-table"
     >
-      <el-table-column label="Time" width="146" class-name="nowrap">
+      <el-table-column label="Time" width="140" class-name="nowrap">
         <template #default="{ row }">{{ fmtTime(row.created_at) }}</template>
       </el-table-column>
-      <el-table-column v-if="isAdmin" label="User" min-width="180" show-overflow-tooltip>
+      <el-table-column v-if="isAdmin" label="User" min-width="150" show-overflow-tooltip>
         <template #default="{ row }">{{ userLabel(row) }}</template>
       </el-table-column>
-      <el-table-column prop="display_model" label="Model" min-width="160" show-overflow-tooltip />
-      <el-table-column label="Channel" width="110" show-overflow-tooltip>
+      <el-table-column prop="display_model" label="Model" min-width="140" show-overflow-tooltip />
+      <el-table-column label="Channel" width="100" show-overflow-tooltip>
         <template #default="{ row }">{{ row.channel_name || `#${row.channel_id}` }}</template>
       </el-table-column>
-      <el-table-column label="Upstream" min-width="160" show-overflow-tooltip>
+      <el-table-column label="Upstream" min-width="150" show-overflow-tooltip>
         <template #default="{ row }">
           {{ row.channel_name ? `${row.channel_name}/${row.upstream_model}` : row.upstream_model || '—' }}
         </template>
       </el-table-column>
-      <el-table-column label="Tokens" width="84" class-name="nowrap" show-overflow-tooltip>
+      <el-table-column label="Tokens" width="70" class-name="nowrap" show-overflow-tooltip>
         <template #default="{ row }">{{ row.total_tokens }}</template>
       </el-table-column>
-      <el-table-column prop="latency_ms" label="Latency (ms)" width="96" class-name="nowrap" />
-      <el-table-column label="Status" width="84">
+      <el-table-column prop="latency_ms" label="Latency (ms)" width="88" class-name="nowrap" />
+      <el-table-column label="Status" width="74">
         <template #default="{ row }">
           <el-tag :type="row.status === 'success' ? 'success' : 'danger'" size="small">{{ row.status }}</el-tag>
         </template>
       </el-table-column>
-      <el-table-column prop="error_code" label="Error" min-width="160" show-overflow-tooltip>
+      <el-table-column prop="error_code" label="Error" min-width="180" show-overflow-tooltip>
         <template #default="{ row }">
           <div class="error-col">
             <span v-if="errorSummary(row)" class="error-cell">{{ errorSummary(row) }}</span>
@@ -415,7 +415,12 @@ onMounted(async () => {
   margin-top: 8px;
 }
 .log-table :deep(.el-table .cell) {
+  padding: 0 6px;
   line-height: 1.2;
+  white-space: nowrap;
+}
+.log-table :deep(.el-tag) {
+  white-space: nowrap;
 }
 /* 每条日志只占一行：超长错误信息截断，完整内容由 tooltip 展示 */
 .error-cell {
@@ -430,8 +435,10 @@ onMounted(async () => {
 .error-col {
   display: flex;
   align-items: center;
+  flex-wrap: nowrap;
   gap: 6px;
   min-width: 0;
+  white-space: nowrap;
 }
 .error-col .error-cell {
   flex: 1 1 auto;
@@ -506,7 +513,7 @@ onMounted(async () => {
 }
 .logs-panel.dense :deep(.el-table .cell) {
   line-height: 1.35;
-  padding: 0 8px;
+  padding: 0 6px;
 }
 .logs-panel.dense :deep(.el-table .el-table__cell) {
   padding: 5px 6px;

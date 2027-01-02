@@ -31,6 +31,7 @@ const (
 func newApp(t *testing.T) *app.App {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
+	resetAuthRateLimiter()
 	db, err := store.Open(":memory:")
 	if err != nil {
 		t.Fatalf("open in-memory db: %v", err)

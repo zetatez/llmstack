@@ -334,6 +334,11 @@ func ClearAllChannelKeyQuotaExhausted(db *sql.DB) error {
 	return err
 }
 
+// ListQuotaExhaustedKeys 返回仍带持久化额度耗尽标记的启用 Key（供后台探测恢复）。
+func ListQuotaExhaustedKeys(db *sql.DB) ([]*models.ChannelKey, error) {
+	return queryKeys(db, `SELECT `+keyCols+` FROM channel_keys WHERE quota_exhausted=1 AND enabled=1 ORDER BY quota_exhausted_at ASC, id ASC`)
+}
+
 // ListChannelKeysLegacySecret 返回仍是旧版合并密文的 Key（secret_split=0）。
 // 启动回填只处理这些行，已拆分过的行不会重复处理。
 func ListChannelKeysLegacySecret(db *sql.DB) ([]*models.ChannelKey, error) {

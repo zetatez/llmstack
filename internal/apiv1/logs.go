@@ -242,6 +242,7 @@ var settingsCatalog = []settingDef{
 	{classification: "Failover", key: "circuit_fail_window_s", description: "Circuit breaker: sliding window (seconds) for consecutive-failure counting", def: "30", mutable: true},
 	{classification: "Failover", key: "circuit_quota_cooldown_s", description: "Circuit breaker: cooldown (seconds) when a key hits quota/arrears/expiry", def: "10", mutable: true},
 	{classification: "Failover", key: "circuit_probe_backoff_s", description: "Probe: backoff (seconds) after a failed recovery probe of a cooled-down channel", def: "10", mutable: true},
+	{classification: "Failover", key: "circuit_probe_max_backoff_s", description: "Probe: maximum backoff (seconds) between failed recovery probes of a cooled-down channel/key", def: "300", mutable: true},
 	{classification: "Rate limit", key: "rate_limit_qps", description: "Per-user gateway requests per second (0 = disabled)", def: "0", mutable: true},
 	{classification: "Rate limit", key: "rate_limit_concurrency", description: "Per-user max concurrent in-flight gateway requests (0 = disabled)", def: "0", mutable: true},
 	{classification: "Registration", key: "registration_enabled", description: "Allow public email signup (1 = enabled, 0 = disabled)", def: "1", mutable: true},
@@ -255,8 +256,9 @@ func getSettings(a *app.App) gin.HandlerFunc {
 			c.JSON(http.StatusForbidden, gin.H{"error": "admin only"})
 			return
 		}
-		out := make([]SettingItem, 0, len(settingsCatalog))
-		for _, d := range settingsCatalog {
+		catalog := append(append([]settingDef{}, settingsCatalog...), authLimitCatalog...)
+		out := make([]SettingItem, 0, len(catalog))
+		for _, d := range catalog {
 			item := SettingItem{Classification: d.classification, Key: d.key, Description: d.description}
 			if d.key == "gateway_prefix" {
 				// 网关前缀为运行期配置（LGM_GATEWAY_PREFIX），只读透出给前端拼 gateway base URL
@@ -290,8 +292,9 @@ func updateSettings(a *app.App) gin.HandlerFunc {
 		if !decode(c, &b) {
 			return
 		}
-		mutable := make(map[string]bool, len(settingsCatalog))
-		for _, d := range settingsCatalog {
+		catalog := append(append([]settingDef{}, settingsCatalog...), authLimitCatalog...)
+		mutable := make(map[string]bool, len(catalog))
+		for _, d := range catalog {
 			if d.mutable {
 				mutable[d.key] = true
 			}

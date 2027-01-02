@@ -2,6 +2,7 @@ package store
 
 import (
 	"database/sql"
+	"strings"
 	"testing"
 
 	"llmstack/internal/models"
@@ -136,5 +137,60 @@ func TestDeleteOldLogs(t *testing.T) {
 	}
 	if len(list) != 1 || list[0].CreatedAt != now-86400 {
 		t.Fatalf("expected only recent log to remain, got %+v", list)
+	}
+}
+
+func TestPruneOldErrorDetailsKeepsRowsAndOnlyClearsOldDetails(t *testing.T) {
+	db := setupDB(t)
+	now := models.Now()
+	logs := []*models.RequestLog{
+		{DisplayModel: "old1", Status: "error", ErrorCode: "old-code", ErrorDetail: strings.Repeat("x", 400), UpstreamStatus: 502, CreatedAt: now - 10*86400},
+		{DisplayModel: "old2", Status: "error", ErrorCode: "old-code2", ErrorDetail: "old-detail", UpstreamStatus: 503, CreatedAt: now - 9*86400},
+		{DisplayModel: "recent", Status: "error", ErrorCode: "new-code", ErrorDetail: "recent-detail", UpstreamStatus: 504, CreatedAt: now - 1*86400},
+		{DisplayModel: "empty", Status: "error", ErrorCode: "empty", CreatedAt: now - 10*86400},
+	}
+	if err := InsertLogs(db, logs); err != nil {
+		t.Fatal(err)
+	}
+	cutoff := now - 7*86400
+	n, err := PruneOldErrorDetails(db, cutoff, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != 2 {
+		t.Fatalf("pruned = %d, want 2", n)
+	}
+	got, err := QueryLogs(db, LogFilter{Limit: 10})
+	if err != nil || len(got) != 4 {
+		t.Fatalf("rows must stay after pruning, got %d err=%v", len(got), err)
+	}
+	byModel := map[string]*models.RequestLog{}
+	for _, l := range got {
+		byModel[l.DisplayModel] = l
+	}
+	for _, name := range []string{"old1", "old2"} {
+		r := byModel[name]
+		if r == nil || r.ErrorDetail != "" {
+			t.Fatalf("%s detail should be cleared: %+v", name, r)
+		}
+	}
+	if byModel["old1"].ErrorCode != "old-code" || byModel["old1"].UpstreamStatus != 502 {
+		t.Fatalf("old row metadata must be retained: %+v", byModel["old1"])
+	}
+	if byModel["recent"].ErrorDetail != "recent-detail" {
+		t.Fatalf("recent detail must be kept: %+v", byModel["recent"])
+	}
+}
+
+func TestConfiguredErrorDetailRetainDays(t *testing.T) {
+	db := setupDB(t)
+	if got := ConfiguredErrorDetailRetainDays(db); got != DefaultErrorDetailRetainDays {
+		t.Fatalf("default retain days = %d, want %d", got, DefaultErrorDetailRetainDays)
+	}
+	if _, err := db.Exec(`INSERT INTO settings (key, value) VALUES (?, ?)`, SettingErrorDetailRetainDays, "3"); err != nil {
+		t.Fatal(err)
+	}
+	if got := ConfiguredErrorDetailRetainDays(db); got != 3 {
+		t.Fatalf("configured retain days = %d, want 3", got)
 	}
 }

@@ -462,6 +462,45 @@ func TestForwardChat401PenalizeKey(t *testing.T) {
 	}
 }
 
+// 同渠道内一个 Key 失败（401/额度）后，本次请求内自动换用该渠道的其它 Key 成功。
+func TestForwardChatFailoverOtherKeyInSameChannel(t *testing.T) {
+	r := newTB(t)
+	runAdapter(t, &wireAdapter{
+		name: "fc-keys",
+		do: func(_ adapter.BaseChannel, key string, _ *adapter.Request) (*adapter.Response, error) {
+			if key == "sk-bad" {
+				return resp(401, `{"error":"invalid api key"}`, "application/json"), nil
+			}
+			return resp(200, `{"ok":true}`, "application/json"), nil
+		},
+		stream: func(adapter.BaseChannel, string, *adapter.Request) (io.ReadCloser, error) {
+			return nil, errors.New("n/a")
+		},
+	})
+	chID := r.ch("multikey", "http://stub-keys", "fc-keys", 0, 1)
+	r.route(chID, "m", "m", 0, 1)
+	// 两个 Key：坏 Key 权重更高，确保首选坏 Key 以验证同请求内换 Key。
+	badID := r.key(chID, "sk-bad")
+	goodID := r.key(chID, "sk-good")
+	if _, err := r.db.Exec(`UPDATE channel_keys SET weight=? WHERE id=?`, 100, badID); err != nil {
+		t.Fatal(err)
+	}
+	rt := r.router()
+	res, err := rt.ForwardChat(context.Background(), []byte(`{"model":"m"}`), "m", "/p", nil)
+	if err != nil {
+		t.Fatalf("expected failover to healthy key, got %v", err)
+	}
+	if res.StatusCode != http.StatusOK || res.KeyID != goodID {
+		t.Fatalf("expected 200 via key %d, got status=%d key=%d", goodID, res.StatusCode, res.KeyID)
+	}
+	if !rt.pen.KeyPenalized(badID) {
+		t.Fatal("failed key should be penalized while healthy key serves")
+	}
+	if rt.pen.ChPenalized(chID) {
+		t.Fatal("key-level failure must not cool the shared channel")
+	}
+}
+
 func TestForwardChat400FailoverRecover(t *testing.T) {
 	r := newTB(t)
 	runAdapter(t, statusErrAdapter("fc-400", 400, `{"error":"model not found"}`))

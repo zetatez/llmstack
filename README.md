@@ -36,6 +36,7 @@ flowchart LR
 
 - **One API, many providers**: OpenAI-compatible endpoints, Anthropic Messages passthrough, audio and realtime WebSocket APIs.
 - **Smart routing**: channels are selected by priority and weighted within a tier; each channel rotates through a multi-key pool, retries other keys and fails over to the next channel.
+- **Self-healing failover**: cooled-down channels, keys and model denials are re-probed in the background after their cooldown expires (exponential backoff with cap + jitter) and return to routing automatically once healthy.
 - **Multi-user**: email verification, invite codes and admin approval; shared channels/routes/key pools with per-user gateway tokens and request logs.
 - **Debuggable logs**: request logs keep the full sanitized error detail (upstream response body, HTTP status, network/stream failure reason) up to 64KB, viewable and copyable from the Logs page.
 - **Secure and simple**: encrypted upstream keys and tokens, hashed passwords/sessions, SQLite storage and an embedded Vue admin console.
@@ -54,6 +55,11 @@ Sign in, add a channel with its upstream keys, configure model routes, and creat
 - API reference: [docs/api.md](docs/api.md)
 - Deployment and configuration: [docs/deploy.md](docs/deploy.md)
 - Design notes: [docs/design.md](docs/design.md)
+
+## Backups
+
+- Online SQLite backup with `PRAGMA integrity_check`: [`scripts/backup-db.py`](scripts/backup-db.py)
+- Daily systemd timer units: [`scripts/llmstack-backup.service`](scripts/llmstack-backup.service), [`scripts/llmstack-backup.timer`](scripts/llmstack-backup.timer) (see [docs/deploy.md](docs/deploy.md) for install, retention and restore steps)
 
 ## Development
 

@@ -147,13 +147,18 @@ llmstack/
  | latency_ms                                       | int    | 总耗时（含重试）                               |
  | status                                           | string | success / error                                |
  | error_code                                       | string | 失败原因摘要（timeout / 429 / 5xx / auth_failed / stream_interrupted…） |
- | error_detail                                     | string | 脱敏后的完整错误详情（上游非 2xx 响应体、路由/网络/流中断上下文；上限 64KB，超限保留前部并标注截断） |
+ | error_detail                                     | string | 脱敏后的完整错误详情（上游非 2xx 响应体、路由/网络/流中断上下文；上限可配置，默认 64KB，超限保留前部并标注截断） |
  | upstream_status                                  | int    | 上游/网关错误对应的 HTTP 状态码（无则 0）      |
  | stream                                           | bool   | 是否流式请求                                   |
  | created_at                                       | time   | 索引：`(created_at)`、`(display_model)`        |
 
 > 写入策略：请求日志**批量异步落盘**（内存缓冲 + 定时/定量 flush + WAL），避免高频写阻塞网关请求；建库时启用 `PRAGMA journal_mode=WAL`、`PRAGMA busy_timeout=5000` 缓解写锁竞争。
-> 错误详情：`error_detail` 在落库前统一脱敏（Authorization/Cookie/API key/token/password/URL userinfo → `[REDACTED]`），二进制响应体仅记录大小占位；超过 64KB 时保留 UTF-8 安全前缀并追加 `[truncated: ...]` 标记。迁移 `032_log_error_detail.sql` 为旧库补列，历史记录默认空/0。
+> 错误详情：`error_detail` 在落库前统一脱敏（Authorization/Cookie/API key/token/password/URL userinfo → `[REDACTED]`），二进制响应体仅记录大小占位；存储上限由 settings `log_error_detail_max_bytes` 控制（默认 65536 字节，允许 256–65536，非法值回退默认），超过上限时保留 UTF-8 安全前缀并追加 `[truncated: ...]` 标记。迁移 `032_log_error_detail.sql` 为旧库补列，历史记录默认空/0；`033_log_error_detail_prune_index.sql` 为老旧详情裁剪补部分索引。
+>
+> 保留与裁剪策略：后台 `puller` 在启动时执行一次并在之后每小时执行日志维护：
+> - `log_retain_days`（默认 30，0 = 保留不删）：删除早于该天数的整条 `request_logs` 记录。
+> - `log_error_detail_retain_days`（默认 7，0 = 禁用详情裁剪）：对早于该天数但仍保留的历史日志，只清空 `error_detail`（保留日志行、`error_code`、`upstream_status` 等所有其他字段）；按 500 条一批更新，避免长事务占用 SQLite 写锁。
+> - 仅当本轮确实删除日志或裁剪详情时执行 `PRAGMA wal_checkpoint(TRUNCATE)` 回收 WAL 空间，避免每轮做重操作；日志输出删除条数、裁剪条数与 DB 文件大小。
 
 ### settings（全局配置 KV）
  | 字段  | 类型   | 说明                                                        |
@@ -174,7 +179,17 @@ llmstack/
 - 触发条件：网络错误、连接超时、上游 5xx、429、以及可解析的错误响应
 - 动作：将该渠道标记为失败候选，记录日志，**立即重试下一个候选渠道**，最多 N 次（默认 3）
 - 429 附加动作：对应 Key 权重临时降低（惩罚期）
-- 连续失败达到阈值（如 5 次）→ 渠道进入 `cooldown`，不再参与路由；由后台探活任务周期性调用该渠道任一模型的轻量请求，成功后自动恢复 `healthy`
+- 连续失败达到阈值（默认 6 次 / 30s 窗口）→ 渠道进入 `cooldown`，不再参与路由；由后台探活任务周期性调用该渠道任一模型的轻量请求，成功后自动恢复 `healthy`
+
+### 自动恢复（冷却到期后半开探测）
+- 冷却/拒权不是永久拉黑：到期后自动重新参与选路，并由后台 `puller` 主动探测恢复：
+  - **渠道**：每 15s 检查 `health_state='cooldown' AND cooldown_until <= now` 的渠道，用真实 chat 最小请求探活；成功清内存熔断 + 写回 `healthy`，失败按 `circuit_probe_backoff_s`（默认 10s）指数退避，上限 `circuit_probe_max_backoff_s`（默认 300s）。
+  - **Key**：每 5s 探测到期的冷却 Key（每轮最多 4 个，失败按 5s 起指数退避、上限 5 分钟，带 ±20% 抖动）；成功清内存冷却与持久化 `quota_exhausted` 标记，恢复参与选路。
+  - **Key + 模型拒权**（如 403 `access_denied`）：到期后按 30s 间隔后台探测，成功清除；失败按指数退避重排，上限 5 分钟。
+  - **渠道 + 模型拒权**（如 `ModelProtocolUnsupported` 400）：默认拒权 5 分钟；到期后由后台重新探测，成功清除拒权，失败继续退避（不会永久拒绝，也不会无限高频探测）。
+  - **持久化 quota_exhausted**：进程重启后没有内存冷却的 Key 也会被后台按配额探测节流（10s 起指数退避，上限 5 分钟）探测，成功清除持久化标记。
+  - **禁用/关闭的渠道或 Key**：视为人工配置，不自动启用；后台探测会清理其内存冷却但保留禁用状态。
+- 探测频率保护：渠道探活 15s 一轮、Key/模型探测 5s 一轮且每轮限量 4 个、失败指数退避 + 抖动，避免放大上游请求；正常用户请求仍优先健康候选。
 
 ### 流式（SSE）处理
 - 转发上游 SSE，透传 `text/event-stream` 数据块
@@ -217,6 +232,12 @@ llmstack/
 所有 `/api/admin/*` 与业务 API 要求有效用户会话或管理员凭据；跨用户资源访问返回 404。系统设置仅管理员可改。
 
 管理端鉴权：`admin_token`（`config.yaml` 提供 / 留空时首次启动打印）换服务端会话（httpOnly Cookie，可吊销）。
+
+认证接口限流（内存固定窗口，单实例；超限返回 `429 {"error":"too many requests"}` 并带 `Retry-After` 秒数；按规范化邮箱计数、不泄露账号是否存在）：
+- `POST /api/auth/login`：按 IP 限制总尝试（默认 20 次/分钟），按邮箱限制失败次数（默认 10 次/分钟，登录成功后清除该邮箱失败计数）；错误响应统一 `invalid email or password`。
+- `POST /api/auth/send-code`：按 IP（默认 10 次/15 分钟）、按邮箱（默认 3 次/15 分钟）与按邮箱每日（默认 10 次/天）限流，并保留既有 60 秒重发冷却与验证码 10 分钟/最多 5 次尝试；超限 429。
+- `POST /api/auth/register`：按 IP 限流（默认 10 次/15 分钟），超限 429。
+- 限流状态仅存内存（并发安全），后台每分钟清理过期条目；阈值可在管理端 Settings（`Auth limit` 分类）热改：`auth_login_ip_per_min`、`auth_login_email_per_min`、`auth_send_code_ip_per_15min`、`auth_send_code_email_per_15min`、`auth_send_code_email_per_day`、`auth_register_ip_per_15min`（`0` 表示关闭该维度）。
 
 ## 8. 前端页面
 
