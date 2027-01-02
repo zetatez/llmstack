@@ -1,0 +1,1 @@
+function e(e){return String(e).padStart(2,`0`)}function t(t,n=`—`){if(!t)return n;let r=new Date(t*1e3);return`${r.getFullYear()}-${e(r.getMonth()+1)}-${e(r.getDate())} ${e(r.getHours())}:${e(r.getMinutes())}`}function n(t,n=`—`){if(!t)return n;let r=new Date(t*1e3);return`${e(r.getMonth()+1)}-${e(r.getDate())} ${e(r.getHours())}:${e(r.getMinutes())}`}export{n,t};
